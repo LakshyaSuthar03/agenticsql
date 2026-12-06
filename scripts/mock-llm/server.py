@@ -1,13 +1,23 @@
 """OpenAI-compatible mock for end-to-end tests and keyless demos (stdlib only).
 
-Implements POST /v1/chat/completions. Requests with a json_schema response_format
-are treated as SQL generation and answered from CANNED by keyword match; anything
-else is treated as an explanation request. This is a test double: it exercises the
-real LangChain/OpenAI client path, but it does not understand language.
+POST /v1/chat/completions: requests with a json_schema response_format are treated
+as SQL generation and answered from CANNED by keyword match; anything else is
+treated as an explanation request.
+
+POST /v1/embeddings: deterministic *lexical* embeddings (hashed bag of word stems).
+They make retrieval work for questions that share words with the schema
+descriptions, but they have none of the semantic quality of a real model.
+
+This is a test double: it exercises the real LangChain/OpenAI client path, but it
+does not understand language.
 """
 
+import base64
+import hashlib
 import json
+import math
 import re
+import struct
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -67,12 +77,74 @@ def _explanation(messages: list[dict[str, str]]) -> str:
     return f"[mock] The query returned {count} row(s). Configure OPENAI_API_KEY for real explanations."
 
 
+STOPWORDS = {
+    "the", "a", "an", "of", "by", "in", "for", "to", "and", "or", "is", "are", "what", "which",
+    "how", "many", "much", "show", "me", "list", "each", "per", "with", "on", "at", "from",
+    "table", "column", "one", "row", "use", "used", "most", "often", "there", "do", "does",
+}
+
+
+def _stems(text: str) -> list[str]:
+    words = re.findall(r"[a-z]+", text.lower())
+    stems = []
+    for w in words:
+        if w in STOPWORDS or len(w) < 3:
+            continue
+        for suffix in ("ies", "es", "s"):
+            if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+                w = w[: -len(suffix)] + ("y" if suffix == "ies" else "")
+                break
+        stems.append(w)
+    return stems
+
+
+def embed(text: str, dims: int) -> list[float]:
+    vector = [0.0] * dims
+    for stem in _stems(text):
+        digest = hashlib.sha256(stem.encode()).digest()
+        index = int.from_bytes(digest[:4], "little") % dims
+        vector[index] += 1.0 if digest[4] % 2 == 0 else -1.0
+    norm = math.sqrt(sum(x * x for x in vector)) or 1.0
+    return [x / norm for x in vector]
+
+
 class Handler(BaseHTTPRequestHandler):
+    def _send_json(self, payload: dict[str, object]) -> None:
+        data = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _embeddings(self, body: dict[str, object]) -> None:
+        raw = body.get("input", [])
+        inputs = [raw] if isinstance(raw, str) else list(raw)  # type: ignore[arg-type]
+        dims = int(body.get("dimensions") or 1536)  # type: ignore[arg-type]
+        b64 = body.get("encoding_format") == "base64"
+        data = []
+        for i, text in enumerate(inputs):
+            vec = embed(str(text), dims)
+            value: object = base64.b64encode(struct.pack(f"<{dims}f", *vec)).decode() if b64 else vec
+            data.append({"object": "embedding", "index": i, "embedding": value})
+        tokens = sum(len(str(t)) for t in inputs) // 4
+        self._send_json(
+            {
+                "object": "list",
+                "data": data,
+                "model": body.get("model", "mock-embedding"),
+                "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+            }
+        )
+
     def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        if self.path.rstrip("/").endswith("/embeddings"):
+            self._embeddings(body)
+            return
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self.send_error(404)
             return
-        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
         messages = body.get("messages", [])
         if body.get("response_format", {}).get("type") == "json_schema":
             content = json.dumps(_sql_answer(_question(messages)))
@@ -99,12 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
         }
-        data = json.dumps(payload).encode()
-        self.send_response(200)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self._send_json(payload)
 
     def do_GET(self) -> None:
         self.send_response(200 if self.path == "/health" else 404)

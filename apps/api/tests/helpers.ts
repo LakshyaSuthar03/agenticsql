@@ -7,6 +7,9 @@ import {
   type AiClient,
   type AiQueryRequest,
   type AiQueryResponse,
+  type AiSchemaInfo,
+  type AiScope,
+  type AiSyncResponse,
 } from '../src/modules/analytics/aiClient.js';
 import type {
   AnalyticsDatabase,
@@ -83,6 +86,7 @@ export class MemoryQueries implements QueryRepository {
       promptVersion: null,
       model: null,
       tokenUsage: null,
+      schemaContext: null,
       createdAt: new Date(this.clock),
       completedAt: null,
     };
@@ -133,17 +137,77 @@ export const completedAiResponse: AiQueryResponse = {
   prompt_version: 'v1',
   model: 'gpt-test',
   token_usage: { input_tokens: 900, output_tokens: 80, total_tokens: 980 },
+  schema_context: {
+    schema_version_id: '11111111-1111-4111-8111-111111111111',
+    schema_version: 2,
+    tables: [
+      { name: 'categories', reason: 'semantic', score: 0.62 },
+      { name: 'products', reason: 'relationship', score: null },
+    ],
+    glossary_terms: ['Revenue'],
+    relationships: ['products.category_id -> categories.id'],
+  },
   error: null,
+};
+
+export const schemaVersion = {
+  version_id: '11111111-1111-4111-8111-111111111111',
+  version: 2,
+  status: 'active',
+  fingerprint: 'abc123',
+  embedding_model: 'text-embedding-3-small',
+  document_count: 30,
+  created_at: '2026-12-06T10:00:00Z',
+  activated_at: '2026-12-06T10:00:00Z',
+};
+
+export const schemaInfo: AiSchemaInfo = {
+  active: schemaVersion,
+  tables: [
+    {
+      name: 'orders',
+      description: 'Customer orders.',
+      columns: [
+        {
+          name: 'status',
+          data_type: 'text',
+          nullable: false,
+          description: 'Order status.',
+          is_primary_key: false,
+          references: null,
+          allowed_values: ['completed', 'cancelled'],
+        },
+      ],
+    },
+  ],
+  relationships: ['orders.customer_id -> customers.id'],
+  glossary_terms: ['Revenue'],
+  versions: [schemaVersion],
 };
 
 export class FakeAi implements AiClient {
   readonly calls: AiQueryRequest[] = [];
+  readonly schemaCalls: (AiScope & { force?: boolean })[] = [];
   response: AiQueryResponse | Error = completedAiResponse;
+  syncResponse: AiSyncResponse | Error = { status: 'created', version: schemaVersion, duration_ms: 42, error: null };
+  schema: AiSchemaInfo | null | Error = schemaInfo;
 
   async runQuery(request: AiQueryRequest) {
     this.calls.push(request);
     if (this.response instanceof Error) throw this.response;
     return this.response;
+  }
+
+  async syncSchema(scope: AiScope, force: boolean) {
+    this.schemaCalls.push({ ...scope, force });
+    if (this.syncResponse instanceof Error) throw this.syncResponse;
+    return this.syncResponse;
+  }
+
+  async getSchema(scope: AiScope) {
+    this.schemaCalls.push(scope);
+    if (this.schema instanceof Error) throw this.schema;
+    return this.schema;
   }
 }
 

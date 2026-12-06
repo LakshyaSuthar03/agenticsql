@@ -1,4 +1,4 @@
-# API (v0.1.0)
+# API (v0.2.0)
 
 The base path is `/api/v1`. In Docker the web container proxies it, so the browser calls `http://localhost:8080/api/v1/...` on the same origin. The API is also published directly on `127.0.0.1:4000`.
 
@@ -33,9 +33,12 @@ The base path is `/api/v1`. In Docker the web container proxies it, so the brows
 | 401 | `INVALID_CREDENTIALS` | Wrong email or password. The response is the same for unknown emails. |
 | 404 | `NOT_FOUND` | Unknown route, or a query that doesn't exist or isn't yours |
 | 404 | `DATABASE_NOT_FOUND` | `databaseId` is not registered for your tenant |
+| 404 | `SCHEMA_NOT_INDEXED` | The database has no schema index yet (`GET /schema`) |
 | 409 | `EMAIL_TAKEN` | Registration with an existing email |
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 16 KB |
 | 500 | `INTERNAL_ERROR` | Unexpected error. Details are logged on the server, never returned. |
+| 502 | `SCHEMA_SYNC_FAILED` | The sync could not complete. `details.reason` carries the AI service code, e.g. `LLM_NOT_CONFIGURED`. |
+| 503 | `AI_SERVICE_UNAVAILABLE` | The AI service could not be reached (schema endpoints) |
 
 ## Endpoints
 
@@ -74,6 +77,72 @@ Returns `{ items: [{ id: "demo-db", displayName: "Demo E-commerce" }] }`. These 
 | `databaseId` | must match `^[a-z0-9][a-z0-9-]{0,62}$` and be registered for your tenant |
 
 The call is synchronous and usually takes a few seconds, most of it in the LLM. It returns `200` with a **Query** object (below), whether the query completed or failed.
+
+### `GET /schema?databaseId=demo-db` (auth)
+
+Returns the active schema index for a tenant database:
+
+```json
+{
+  "databaseId": "demo-db",
+  "active": {
+    "versionId": "…",
+    "version": 2,
+    "status": "active",
+    "fingerprint": "a7be8e15…",
+    "embeddingModel": "text-embedding-3-small",
+    "documentCount": 31,
+    "createdAt": "…",
+    "activatedAt": "…"
+  },
+  "tables": [
+    {
+      "name": "orders",
+      "description": "Customer orders (purchases, sales)…",
+      "columns": [
+        {
+          "name": "status",
+          "dataType": "text",
+          "nullable": false,
+          "isPrimaryKey": false,
+          "references": null,
+          "description": "Order lifecycle status…",
+          "allowedValues": ["pending", "processing", "shipped", "completed", "cancelled", "refunded"]
+        }
+      ]
+    }
+  ],
+  "relationships": ["orders.customer_id -> customers.id"],
+  "glossaryTerms": ["Completed order", "Revenue"],
+  "versions": [{ "version": 2, "status": "active" }, { "version": 1, "status": "superseded" }]
+}
+```
+
+Each entry in `versions` has the same shape as `active`. If no index exists yet, the endpoint returns 404 `SCHEMA_NOT_INDEXED`; the first question builds the index automatically.
+
+### `POST /schema/sync` (auth)
+```json
+{ "databaseId": "demo-db", "force": false }
+```
+
+Re-extracts the metadata and compares fingerprints:
+- If nothing changed, it returns `status: "unchanged"` and makes no embedding calls.
+- Otherwise it embeds the new documents and atomically publishes a new version, returning `status: "created"`.
+- `force: true` re-embeds even when nothing changed.
+
+Response:
+```json
+{
+  "databaseId": "demo-db",
+  "status": "created",
+  "version": { "version": 3, "documentCount": 31 },
+  "durationMs": 1840
+}
+```
+
+`version` has the same shape as `active` above. Concurrent syncs of the same database are serialized.
+
+In v0.2 any authenticated member of the tenant may sync; v1.0 restricts this to admins.
 
 ### `GET /analytics/query/:id` (auth)
 Returns a stored Query. Malformed ids and other users' ids both return 404 `NOT_FOUND`.
@@ -121,6 +190,16 @@ Returns your queries, newest first:
   "promptVersion": "v1",
   "model": "gpt-4.1-mini",
   "tokenUsage": { "inputTokens": 1180, "outputTokens": 95, "totalTokens": 1275 },
+  "schemaContext": {
+    "schemaVersionId": "…",
+    "schemaVersion": 2,
+    "tables": [
+      { "name": "orders", "reason": "semantic", "score": 0.58 },
+      { "name": "order_items", "reason": "definition", "score": null }
+    ],
+    "glossaryTerms": ["Revenue", "Time periods"],
+    "relationships": ["order_items.order_id -> orders.id"]
+  },
   "error": null,
   "createdAt": "2026-12-06T09:30:40.750Z",
   "completedAt": "2026-12-06T09:30:43.060Z"
@@ -140,12 +219,21 @@ Returns your queries, newest first:
 | `metric` | a single row of measures, shown as stat tiles |
 | `table` | nothing chartable |
 
+**`schemaContext`** is what the SQL generator was shown. It is `null` if the request failed before retrieval. Each table carries a `reason`:
+
+| reason | meaning |
+|---|---|
+| `semantic` | matched the question; `score` is the cosine similarity of its best table or column document |
+| `definition` | required by a retrieved business definition |
+| `relationship` | a bridge table on the foreign-key path joining the others |
+
 **Status** is one of `running`, `completed` or `failed`.
 
 **When `status` is `failed`**, `error` is set. `generatedSql` is included if SQL was generated before the failure.
 
 | `error.code` | Meaning |
 |---|---|
+| `SCHEMA_RETRIEVAL_FAILED` | The schema index could not be built or searched (embedding call, index store or metadata extraction) |
 | `QUESTION_NOT_ANSWERABLE` | The model says the schema cannot answer the question. `message` is the model's short reason. |
 | `SQL_GENERATION_FAILED` | The LLM call failed or returned unusable output |
 | `UNSAFE_SQL` | The generated SQL failed the pre-execution check, so it was never executed |
@@ -188,9 +276,48 @@ Requires the header `x-internal-token: <AI_SERVICE_TOKEN>`; otherwise it returns
   "prompt_version": "v1",
   "model": "…",
   "token_usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0 },
+  "schema_context": {
+    "schema_version_id": "…",
+    "schema_version": 2,
+    "tables": [],
+    "glossary_terms": [],
+    "relationships": []
+  },
   "error": null
 }
 ```
+
+### `POST /internal/v1/schema/sync`
+
+Request:
+```json
+{ "tenant_id": "<uuid>", "database_id": "demo-db", "force": false }
+```
+
+Response (`200`):
+```json
+{
+  "status": "created",
+  "version": {
+    "version_id": "…",
+    "version": 1,
+    "status": "active",
+    "fingerprint": "…",
+    "embedding_model": "…",
+    "document_count": 31,
+    "created_at": "…",
+    "activated_at": "…"
+  },
+  "duration_ms": 0,
+  "error": null
+}
+```
+
+`status` is `created`, `unchanged` or `failed`. On `failed`, `version` is null and `error` is set.
+
+### `GET /internal/v1/schema?tenant_id=<uuid>&database_id=demo-db`
+
+Returns `{active, tables, relationships, glossary_terms, versions}`, or 404 if the database has not been indexed.
 
 ### `GET /health`
 Liveness check; no token required.

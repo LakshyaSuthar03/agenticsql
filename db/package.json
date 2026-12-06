@@ -1,9 +1,10 @@
 {
   "name": "@querypilot/db",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "provision": "tsx src/provision.ts",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
     "typecheck": "tsc --noEmit"

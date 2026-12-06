@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-06
+
+Schema-aware RAG: the SQL generator now sees only the schema relevant to each
+question, retrieved from a versioned pgvector index.
+
+### Added
+- **Schema extraction** through the read-only role:
+  - Tables and columns from `information_schema`.
+  - Primary and foreign keys, CHECK-constraint value lists, and comments from `pg_catalog`.
+  - Only objects the role can SELECT are included.
+- **Curated descriptions** for every demo table and column, as a `COMMENT ON` migration.
+- **Embedded documents** in `querypilot_app.rag` (pgvector, 1536 dimensions, OpenAI `text-embedding-3-small` by default): table, column and glossary documents.
+- **Schema versioning:**
+  - A SHA-256 fingerprint over metadata, glossary and embedding configuration.
+  - Syncs publish atomically under an advisory lock.
+  - Unchanged syncs are no-ops.
+  - Superseded versions keep their metadata but not their vectors.
+  - The index is built lazily on the first question, and rebuilt automatically if the embedding model changes.
+- **Retrieval:**
+  - Top tables by best table or column similarity.
+  - Tables required by retrieved business definitions (new `Tables:` lines in the glossary).
+  - Foreign-key shortest-path expansion with bridge tables.
+  - A compact rendered context.
+  - Every search is filtered by tenant, database and version.
+- **Prompt `v2`** (now the default), which tells the model the schema is partial. `v1` remains available.
+- **API:**
+  - `GET /api/v1/schema` and `POST /api/v1/schema/sync`.
+  - `schemaContext` on query results.
+  - New error codes `SCHEMA_RETRIEVAL_FAILED`, `SCHEMA_NOT_INDEXED`, `SCHEMA_SYNC_FAILED` and `AI_SERVICE_UNAVAILABLE`.
+- **Web:**
+  - A "Schema context" panel on results showing retrieved tables with reason and score, definitions and join paths.
+  - A **Schema** page showing indexed tables, keys, allowed values, relationships, glossary and version history, with Sync and Force re-index buttons.
+- **Mock LLM:** `/v1/embeddings` with deterministic lexical embeddings, so retrieval runs end to end without a key.
+- **Tests:** schema unit tests (parsing, documents, fingerprints, ranking, path expansion, rendering) and integration tests (extraction, versioning, concurrent syncs, tenant scoping, model-change re-index). The e2e test now checks the schema index and per-question retrieval.
+
+### Changed
+- **Database provisioning:** roles, databases, privileges and extensions are now provisioned by `db/src/provision.ts`, idempotently and as superuser, in the `migrate` job on every start. It replaces the one-shot `db/init` script.
+  - Existing v0.1 volumes are upgraded in place.
+  - Role passwords are re-applied from `.env`.
+- **New `qp_ai` role** for the AI service's schema index. It has access to `querypilot_app.rag` only.
+- **Glossary:** each term declares the tables its definition requires.
+- **Removed:** the hand-written `knowledge/demo-db/schema.md`. The schema now comes from the database.
+
+### Upgrade notes
+- Add `AI_DB_PASSWORD` to `.env` (Compose refuses to start without it). `EMBEDDING_MODEL` is optional.
+- Then run `docker compose up -d --build --wait`. No data is lost.
+
 ## [0.1.0] - 2026-12-06
 
 Basic text-to-SQL: the first working end-to-end release.

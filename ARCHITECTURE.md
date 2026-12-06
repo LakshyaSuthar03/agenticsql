@@ -1,26 +1,29 @@
-# Architecture (v0.1.0)
+# Architecture (v0.2.0)
 
 ## Components
 
 ```
-                 ┌─────────────────────────────── docker network ───────────────────────────────┐
- Browser ──HTTP──▶ web (nginx)                                                                    │
-                 │  static SPA + /api/* reverse proxy                                            │
-                 │        │                                                                      │
-                 │        ▼                                                                      │
-                 │  api (Node 22, Express 5)        x-internal-token     ai-service (FastAPI)    │
-                 │  • JWT auth, zod validation  ───────────────────────▶ • prompt registry       │
-                 │  • tenant/user from token       POST /internal/v1/   • LangChain ChatOpenAI ─┼──▶ OpenAI API
-                 │  • query history                     query           • SQL pre-check         │
-                 │        │ qp_app                                       • read-only executor    │
-                 │        ▼                                              • chart heuristic       │
-                 │  ┌───────────── PostgreSQL 17 (pgvector image) ──────────────┐ │ qp_readonly  │
-                 │  │ querypilot_app: tenants, users, databases, queries        │◀┘              │
-                 │  │ demo_ecommerce: categories, products, customers, orders,  │                │
-                 │  │                 order_items, payments                     │                │
-                 │  └───────────────────────────────────────────────────────────┘                │
-                 │  redis (provisioned, unused until v0.2)                                       │
-                 └───────────────────────────────────────────────────────────────────────────────┘
+                 ┌──────────────────────────────── docker network ────────────────────────────────┐
+ Browser ──HTTP──▶ web (nginx)                                                                      │
+                 │  static SPA + /api/* reverse proxy                                              │
+                 │        │                                                                        │
+                 │        ▼                                                                        │
+                 │  api (Node 22, Express 5)        x-internal-token     ai-service (FastAPI)      │
+                 │  • JWT auth, zod validation  ───────────────────────▶ • schema RAG (app/schema) │
+                 │  • tenant/user from token       /internal/v1/...     • prompt registry         │
+                 │  • query history                                      • LangChain ChatOpenAI ───┼──▶ OpenAI API
+                 │  • schema endpoints (proxy)                           • OpenAI embeddings ──────┼──▶ (chat + embeddings)
+                 │        │ qp_app                                       • read-only executor      │
+                 │        ▼                                     qp_ai │      │ qp_readonly        │
+                 │  ┌──────────────── PostgreSQL 17 + pgvector ───────┼──────┼──────────────┐     │
+                 │  │ querypilot_app                                  ▼      │              │     │
+                 │  │   public: tenants, users, databases, queries           │              │     │
+                 │  │   rag:    schema_versions, schema_documents (vector)   ▼              │     │
+                 │  │ demo_ecommerce: categories, products, customers, orders,             │     │
+                 │  │                 order_items, payments                                │     │
+                 │  └──────────────────────────────────────────────────────────────────────┘     │
+                 │  redis (provisioned, unused until v1.0)                                         │
+                 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Published ports:
@@ -33,74 +36,109 @@ Published ports:
 
 1. **web:** sends `{question, databaseId}` with `Authorization: Bearer <jwt>`.
 2. **api:** handles the request in these steps:
-   1. Verifies the JWT (HS256, issuer/audience, expiry). The tenant and user come from the token's claims.
+   1. Verifies the JWT. The tenant and user come from its claims.
    2. Validates the body with zod.
-   3. Checks that `databaseId` belongs to the tenant in the `databases` table. If not, it returns 404 `DATABASE_NOT_FOUND`.
+   3. Checks that `databaseId` belongs to the tenant.
    4. Inserts a `queries` row with `status = running`.
-   5. Calls the AI service with `x-internal-token` and `x-request-id`. The request ID ties log lines from both services together.
+   5. Calls the AI service with `x-internal-token` and `x-request-id`.
 3. **ai-service:** runs the pipeline in `app/pipeline.py`:
-   1. Loads `knowledge/<databaseId>/schema.md` and `business_glossary.md`, a fixed schema description (v0.1).
-   2. Renders `prompts/<version>/sql_generation.txt` and calls the LLM with **structured output** `{answerable, sql, reason}` (strict JSON schema).
-   3. If the model returns `answerable = false`, the pipeline stops with `QUESTION_NOT_ANSWERABLE`. Nothing is executed.
-   4. Runs a coarse pre-check: one statement that starts with `SELECT` or `WITH`. It fails with `UNSAFE_SQL`. This is not the security boundary (see SECURITY.md).
-   5. Executes the SQL as `qp_readonly`:
+   1. **Retrieves schema** (`app/schema/retriever.py`):
+      1. Gets the active schema version for `(tenant, database)`. If none exists, or it was embedded with a different model, it is built first (a lazy sync).
+      2. Embeds the question.
+      3. Runs a cosine search over the table and column documents of that version, filtered by `tenant_id`, `database_id` and `schema_version_id`. Each table gets the score of its best-matching table or column document, and the top N (`RETRIEVAL_TOP_TABLES`, default 3) are kept, reason `semantic`.
+      4. Runs a cosine search over glossary documents and keeps the top K (`RETRIEVAL_GLOSSARY_TERMS`, default 3).
+      5. Adds the tables each retrieved definition declares (`Tables:` line), reason `definition`. A definition is useless to the model without its tables.
+      6. Expands along foreign keys. For each table, a breadth-first search finds the shortest path from the tables already chosen, and intermediate tables are added, reason `relationship`. For example, `{categories, orders}` gains `products` and `order_items`. The total is capped at `RETRIEVAL_MAX_TABLES` (default 8).
+      7. Renders a compact context: the chosen tables with columns, types, keys, allowed values and descriptions; the relationships among them; and the chosen definitions.
+   2. Generates SQL with `prompts/<version>/sql_generation.txt` using structured output `{answerable, sql, reason}`. The v2 prompt tells the model the schema is partial and to refuse if needed tables are missing.
+   3. Runs the coarse pre-check, then **read-only execution** as `qp_readonly`:
       - `BEGIN READ ONLY`
-      - `SET LOCAL statement_timeout`
-      - a server-side cursor (`DECLARE … CURSOR` only accepts a query)
-      - `fetchmany(max_rows + 1)` to detect truncation
-   6. Converts values to JSON (Decimal to float, timestamps to ISO strings) and picks a chart type deterministically from the result shape.
-   7. Calls the LLM with `result_explanation.txt` and the first 20 rows. If this call fails, the data is still returned without an explanation.
-4. **api:** validates the AI service's response with zod, stores the outcome on the `queries` row, and returns it.
+      - a statement timeout
+      - a server-side cursor
+      - a row cap
+   4. Picks a chart type deterministically and generates the explanation (non-fatal if it fails).
+   5. Returns the result plus `schema_context`: the version, each table with its reason and score, the glossary terms and the join paths.
+4. **api:** validates the AI service's response, stores it on the query (including `schema_version_id` and `schema_context`) and returns it.
 
 ### Failure handling
 
-Failures that happen after the query row exists are recorded on the query and returned as `200` with `status: "failed"` and an `error {code, message}`. This covers the LLM, the SQL, a timeout, or the AI service being down. The client always gets a `queryId`, and history shows failed attempts.
+Failures after the query row exists are recorded on the query and returned as `200` with `status: "failed"` and `error {code, message}`. This includes `SCHEMA_RETRIEVAL_FAILED` and the LLM and SQL errors.
 
-Transport-level problems use the error envelope with a proper HTTP status: authentication, validation, unknown database and unexpected bugs.
+Transport-level problems use the error envelope with a proper HTTP status.
+
+## Schema sync: `POST /api/v1/schema/sync` (and lazily on first query)
+
+`app/schema/sync.py`:
+
+1. **Extract** through the read-only connection (`app/schema/extractor.py`):
+   - Tables and columns from `information_schema`.
+   - Primary keys, foreign keys, single-column `CHECK (col IN (...))` value lists, and table and column comments from `pg_catalog`.
+
+   `information_schema.table_constraints` and `referential_constraints` only show constraints on tables the role can *write*, so they are empty for a SELECT-only role. Only objects the role can SELECT are indexed. **No data rows are read.**
+2. **Load the approved glossary** from `knowledge/<database_id>/business_glossary.md`, one term per `## Heading`, with an optional `Tables:` line.
+3. **Fingerprint** a SHA-256 over the metadata, the glossary, the embedding model, the dimensions and the document template version.
+4. In one transaction, holding `pg_advisory_xact_lock(tenant:database)` so concurrent syncs serialize:
+   - If the active version has the same fingerprint (and `force` is false), return `unchanged`. There is no embedding call.
+   - Otherwise:
+     1. Build documents: one per table, one per non-surrogate-key column and one per glossary term.
+     2. Embed them in a batch.
+     3. Insert a new `schema_versions` row (`version = max + 1`) and its documents.
+     4. Mark the previous version `superseded` and delete its vectors, keeping its metadata for history.
+     5. Commit.
+
+     Readers see either the old index or the complete new one, never a partial one.
+
+Curated descriptions live in the database as `COMMENT ON` statements, added by a migration. The index therefore reflects whatever the database says, and changes to them flow through sync.
 
 ## Data model
 
-**`querypilot_app`** (owner `qp_app`)
+**`querypilot_app`**
 
 | table | purpose |
 |---|---|
-| `tenants` | `slug` unique. The migration seeds the `demo` tenant. |
-| `users` | belongs to a tenant. Email stored lowercased and unique; bcrypt hash. |
-| `databases` | analytics databases a tenant may query (id, display name). **No credentials:** the AI service maps the id to a connection URL from its own environment. |
-| `queries` | one row per question. Holds the question, status, SQL, columns, rows (≤ 500), row count, explanation, chart spec, error code and message, DB time, end-to-end time, prompt version, model and token usage. Index `(tenant_id, user_id, created_at DESC, id DESC)` serves history keyset pagination. |
+| `public.tenants`, `public.users` | Tenancy and accounts (bcrypt hashes) |
+| `public.databases` | Analytics databases a tenant may query. No credentials. |
+| `public.queries` | One row per question: SQL, results (≤ 500 rows), chart, timings, tokens, prompt version, **`schema_version_id`** and **`schema_context`** (v0.2) |
+| `rag.schema_versions` | One per indexed snapshot of `(tenant, database)`: version number, fingerprint, status (`active`, `superseded`), embedding model, metadata snapshot (JSON), document count. A partial unique index allows only one active version. |
+| `rag.schema_documents` | Embedded documents: kind (`table`, `column`, `glossary`), names, text, and `embedding vector(1536)`. `tenant_id` and `database_id` are denormalized so every search filters on them explicitly. |
 
-**`demo_ecommerce`** (owner `qp_demo_owner`): `categories`, `products`, `customers`, `orders`, `order_items`, `payments`, with foreign keys, check constraints on enum-like text columns, and indexes on every FK plus `orders(order_date)` and `orders(status)`. Migration bookkeeping lives in a separate `migrations` schema so the read-only role cannot see it.
+Per-database document sets are tens of rows, so search is an exact scan over a btree-filtered set. An HNSW index would only pay off at a much larger scale.
+
+**`demo_ecommerce`**: six tables with foreign keys, CHECK constraints, indexes, and descriptive comments on every table and column.
 
 ## Roles
 
 | role | can | used by |
 |---|---|---|
-| `qp_app` | owns `querypilot_app` | api, migrations |
-| `qp_demo_owner` | owns `demo_ecommerce` | migrations, seed only |
-| `qp_readonly` | `CONNECT` to `demo_ecommerce`; `USAGE` on `public`; `SELECT` on its tables | ai-service executor |
+| `qp_app` | owns `querypilot_app` (including the `rag` schema) | api, migrations |
+| `qp_ai` | `CONNECT` to `querypilot_app`; `USAGE` on `public` (to resolve the `vector` type); `SELECT, INSERT, UPDATE, DELETE` on `rag.*` only | ai-service schema index |
+| `qp_demo_owner` | owns `demo_ecommerce` | migrations, seed |
+| `qp_readonly` | `CONNECT` to `demo_ecommerce`; `SELECT` on `public` tables | ai-service executor and metadata extraction |
+
+`db/src/provision.ts` creates them idempotently as superuser on every start, together with the databases, privileges and the pgvector extension. pgvector is not a trusted extension, so a superuser must install it. The script also re-applies passwords from the environment.
 
 ## Key decisions
 
 | Decision | Why |
 |---|---|
-| Python service executes the SQL, Node never does | Keeps the dangerous capability (running model output) in one place with one restricted role. The API's pool cannot reach the analytics DB at all. |
-| Two databases in one Postgres instance | Hard isolation between app data and analytics data (separate `CONNECT` grants) without running two servers. |
-| Structured output for SQL generation | No regex-scraping SQL out of prose. The model must also say when a question is unanswerable instead of guessing. |
-| Glossary injected verbatim | Metric definitions such as revenue (completed orders only) are fixed by the business and not left to the model. |
-| Deterministic chart heuristic, not LLM | Cheaper, faster, testable, and it never picks a chart that doesn't fit the columns. |
-| Prompts as files with `[system]` / `[user]` sections and `$placeholders` | Version-controlled, diffable, and they avoid brace-escaping problems with SQL. The version is stored on every query. |
-| Sync FastAPI handler | The LLM SDK and psycopg calls are blocking; FastAPI runs sync handlers in a worker thread pool. Async would add complexity with no benefit at this scale. |
-| `node-pg-migrate` with plain SQL files | Real, reversible migrations that are readable as SQL; one tool for both databases. |
-| Deterministic seed (fixed PRNG seed, fixed date window) | Benchmark questions need stable expected answers (v1.0 evaluation). |
-| Mock OpenAI-compatible server for e2e | Exercises the real LangChain client and the whole stack in CI without a key or flaky LLM output. |
+| Python service executes generated SQL, Node never does | Keeps the dangerous capability in one place with one restricted role |
+| Two databases in one Postgres instance | Hard isolation between app data and analytics data without two servers |
+| Vectors in Postgres (pgvector) rather than a separate vector DB | One datastore, transactional publishes, and the same tenant filters as the rest of the data |
+| Table, column **and** glossary documents | Column-level matches ("payment method", "order date") find tables whose table-level description doesn't mention the term |
+| Definitions declare required tables | The glossary mentions tables in order to exclude them ("never use `payments.amount`"), so inferring tables from the prose would be wrong. An explicit list is curated with the definition. |
+| Foreign-key path expansion | Retrieval finds what the question is *about*; joins need the tables *in between*. Bridge tables are marked so users can tell them apart. |
+| Fingerprinted, versioned index with atomic publish | Sync is cheap when nothing changed, history is kept, and queries record the version they used, which is needed for evaluation and debugging |
+| Lazy build on first query; explicit sync for changes | A fresh deployment works without a manual step; re-indexing after schema changes is a deliberate action |
+| Re-index when the embedding model changes | Vectors from different models are not comparable; this also makes switching from the mock to OpenAI safe |
+| Curated descriptions as `COMMENT ON` in a migration | Descriptions are version-controlled, reviewable and live next to the schema they describe. Not LLM-generated, so the model never invents meaning. |
+| Prompt v2 alongside v1 | v2 tells the model the schema is partial. Both versions stay in the repository, and each query records the one it used. |
+| Deterministic lexical embeddings in the mock | Exercises the real embedding client, pgvector and retrieval code in CI without a key. The limits are documented. |
 
 ## What changes next
 
 | Version | Change |
 |---|---|
-| v0.2 | `knowledge/…/schema.md` is replaced by schema extracted from `information_schema`, embedded into pgvector, retrieved per question and expanded along foreign keys. Redis caches schema metadata. |
-| v0.3 | `app/sql_guard.py` is replaced by SQLGlot AST validation: table and column allowlists, required `LIMIT`, construct blocklist. |
-| v0.4 | `app/pipeline.py` becomes a LangGraph graph with correction loops and checkpointing. |
-| v0.5 | An approval interrupt is added before execution. |
-
-The API contract and the `queries` table are designed to absorb these changes. New columns will be added by new migrations.
+| v0.3 | SQLGlot AST validation replaces `app/sql_guard.py`: table and column allowlists (the retrieved context is a natural input), required `LIMIT`, construct blocklist |
+| v0.4 | The pipeline becomes a LangGraph graph. Retrieval becomes a node, and correction loops can re-retrieve. |
+| v0.5 | Approval interrupt before execution |
+| v1.0 | Redis caching of schema metadata, a retrieval-accuracy benchmark, and admin-only sync |

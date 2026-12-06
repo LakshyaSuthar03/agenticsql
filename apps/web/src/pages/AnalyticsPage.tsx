@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
-import type { AnalyticsDatabase, QueryResult } from '../api/types';
-import { AlertIcon, DatabaseIcon, SparkIcon } from '../components/Icons';
+import type { QueryResult } from '../api/types';
+import { DatabaseSelect } from '../components/DatabaseSelect';
+import { AlertIcon, SparkIcon } from '../components/Icons';
 import { QuestionInput } from '../components/QuestionInput';
 import { ResultCard } from '../components/ResultCard';
 import { Spinner } from '../components/Spinner';
+import { useDatabases } from '../lib/useDatabases';
 
 interface Turn {
   id: number;
@@ -23,23 +25,11 @@ const EXAMPLES = [
 ];
 
 export function AnalyticsPage() {
-  const [databases, setDatabases] = useState<AnalyticsDatabase[]>([]);
-  const [databaseId, setDatabaseId] = useState<string>('');
-  const [dbError, setDbError] = useState<string | null>(null);
+  const { databases, databaseId, setDatabaseId, error: dbError } = useDatabases();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
   const nextId = useRef(1);
   const bottom = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    api
-      .databases()
-      .then(({ items }) => {
-        setDatabases(items);
-        setDatabaseId((current) => current || items[0]?.id || '');
-      })
-      .catch((e: unknown) => setDbError(e instanceof ApiError ? e.message : 'Could not load databases'));
-  }, []);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -66,22 +56,9 @@ export function AnalyticsPage() {
       <header className="flex items-center justify-between border-b border-slate-200 bg-white px-8 py-3">
         <div>
           <h1 className="text-base font-semibold">Ask your data</h1>
-          <p className="text-xs text-slate-500">Questions are translated to read-only SQL and run against the selected database.</p>
+          <p className="text-xs text-slate-500">Relevant schema is retrieved for each question, translated to read-only SQL and run against the selected database.</p>
         </div>
-        <label className="flex items-center gap-2 text-sm text-slate-600">
-          <DatabaseIcon className="text-slate-400" />
-          <span className="sr-only">Database</span>
-          <select
-            value={databaseId}
-            onChange={(e) => setDatabaseId(e.target.value)}
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
-            disabled={databases.length === 0}
-          >
-            {databases.map((d) => (
-              <option key={d.id} value={d.id}>{d.displayName}</option>
-            ))}
-          </select>
-        </label>
+        <DatabaseSelect databases={databases} value={databaseId} onChange={setDatabaseId} />
       </header>
 
       <div className="flex-1 overflow-y-auto">
@@ -102,7 +79,7 @@ export function AnalyticsPage() {
               {!turn.result && !turn.error && (
                 <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500" aria-live="polite">
                   <Spinner className="h-5 w-5 text-blue-600" />
-                  Generating SQL, running it and summarizing the results…
+                  Retrieving schema, generating SQL, running it and summarizing the results…
                 </div>
               )}
             </section>

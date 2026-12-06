@@ -77,6 +77,7 @@ describe.skipIf(!url)('Postgres repositories', () => {
       promptVersion: 'v1',
       model: 'm',
       tokenUsage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+      schemaContext: null,
     });
     expect(finished.rows).toEqual([[1, 'x'], [2.5, null]]);
     expect(finished.chart?.type).toBe('bar');

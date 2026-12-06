@@ -9,4 +9,4 @@ COPY tsconfig.base.json ./
 COPY db/ db/
 WORKDIR /app/db
 USER node
-CMD ["sh", "-c", "npm run migrate && npm run seed"]
+CMD ["sh", "-c", "npm run provision && npm run migrate && npm run seed"]

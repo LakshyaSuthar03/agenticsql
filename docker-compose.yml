@@ -1,31 +1,24 @@
 name: querypilot
 
-x-db-passwords: &db-passwords
-  APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set in .env}
-  DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD:?set in .env}
-  READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:?set in .env}
-
 services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      <<: *db-passwords
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       POSTGRES_DB: postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db/init:/docker-entrypoint-initdb.d:ro
     ports:
       # Localhost only: for running tests and psql from the host.
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d demo_ecommerce"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 3s
       timeout: 3s
       retries: 30
 
-  # Not used by v0.1.0 code; provisioned now for schema caching (v0.2) and rate limiting (v1.0).
+  # Not used yet; provisioned for schema-metadata caching and rate limiting (v1.0).
   redis:
     image: redis:7.4-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -35,12 +28,18 @@ services:
       timeout: 3s
       retries: 20
 
-  # One-off job: applies migrations to both databases, then seeds the demo data.
+  # One-off job: provisions roles/databases/extensions (idempotent, as superuser),
+  # applies migrations to both databases, then seeds the demo data.
   migrate:
     build:
       context: .
       dockerfile: db/Dockerfile
     environment:
+      ADMIN_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set in .env}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:?set in .env (new in v0.2.0)}
+      DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD:?set in .env}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:?set in .env}
       APP_DATABASE_URL: postgres://qp_app:${APP_DB_PASSWORD}@postgres:5432/querypilot_app
       DEMO_OWNER_DATABASE_URL: postgres://qp_demo_owner:${DEMO_OWNER_PASSWORD}@postgres:5432/demo_ecommerce
     depends_on:
@@ -58,12 +57,15 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       OPENAI_TEMPERATURE: ${OPENAI_TEMPERATURE:-0}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       PROMPT_VERSION: ${PROMPT_VERSION:-v1}
       QUERY_TIMEOUT_MS: ${QUERY_TIMEOUT_MS:-5000}
       QUERY_MAX_ROWS: ${QUERY_MAX_ROWS:-500}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # database_id -> read-only connection URL. Only the AI service holds these.
       DATABASE_URLS: '{"demo-db": "postgres://qp_readonly:${READONLY_DB_PASSWORD}@postgres:5432/demo_ecommerce"}'
+      # Schema index (pgvector) in the app database; qp_ai can only touch the rag schema.
+      RAG_DATABASE_URL: postgres://qp_ai:${AI_DB_PASSWORD}@postgres:5432/querypilot_app
     # No published ports: reachable only from other containers on this network.
     expose:
       - "8000"

@@ -1,8 +1,11 @@
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from app.schema.models import TableInfo
 
 
 class ErrorCode(StrEnum):
@@ -14,6 +17,8 @@ class ErrorCode(StrEnum):
     QUERY_EXECUTION_FAILED = "QUERY_EXECUTION_FAILED"
     QUERY_TIMEOUT = "QUERY_TIMEOUT"
     DATABASE_UNAVAILABLE = "DATABASE_UNAVAILABLE"
+    SCHEMA_RETRIEVAL_FAILED = "SCHEMA_RETRIEVAL_FAILED"
+    SCHEMA_SYNC_FAILED = "SCHEMA_SYNC_FAILED"
 
 
 class QueryRequest(BaseModel):
@@ -47,6 +52,22 @@ class TokenUsage(BaseModel):
         )
 
 
+class RetrievedTableOut(BaseModel):
+    name: str
+    reason: Literal["semantic", "definition", "relationship"]
+    score: float | None
+
+
+class SchemaContextOut(BaseModel):
+    """What the SQL generator was shown: returned so users can inspect retrieval."""
+
+    schema_version_id: UUID
+    schema_version: int
+    tables: list[RetrievedTableOut]
+    glossary_terms: list[str]
+    relationships: list[str]
+
+
 class QueryError(BaseModel):
     code: ErrorCode
     message: str
@@ -65,7 +86,42 @@ class QueryResponse(BaseModel):
     prompt_version: str
     model: str
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
+    schema_context: SchemaContextOut | None = None
     error: QueryError | None = None
+
+
+class SchemaSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: UUID
+    database_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    force: bool = False
+
+
+class SchemaVersionOut(BaseModel):
+    version_id: UUID
+    version: int
+    status: str
+    fingerprint: str
+    embedding_model: str
+    document_count: int
+    created_at: datetime
+    activated_at: datetime | None
+
+
+class SchemaSyncResponse(BaseModel):
+    status: Literal["created", "unchanged", "failed"]
+    version: SchemaVersionOut | None = None
+    duration_ms: int = 0
+    error: QueryError | None = None
+
+
+class SchemaInfoResponse(BaseModel):
+    active: SchemaVersionOut
+    tables: list[TableInfo]
+    relationships: list[str]
+    glossary_terms: list[str]
+    versions: list[SchemaVersionOut]
 
 
 class SqlGeneration(BaseModel):

@@ -6,6 +6,9 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'DATABASE_NOT_FOUND'
   | 'PAYLOAD_TOO_LARGE'
+  | 'SCHEMA_NOT_INDEXED'
+  | 'SCHEMA_SYNC_FAILED'
+  | 'AI_SERVICE_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 /** An error whose code and message are safe to return to the client. */

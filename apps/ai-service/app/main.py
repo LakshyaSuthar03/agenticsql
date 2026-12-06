@@ -1,77 +1,134 @@
 import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Annotated
+from uuid import UUID
 
 import structlog
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.executor import ReadOnlyExecutor
-from app.knowledge import KnowledgeStore
 from app.llm import OpenAIClient
 from app.logging_setup import configure_logging
-from app.models import QueryRequest, QueryResponse
+from app.models import (
+    ErrorCode,
+    QueryError,
+    QueryRequest,
+    QueryResponse,
+    SchemaInfoResponse,
+    SchemaSyncRequest,
+    SchemaSyncResponse,
+    SchemaVersionOut,
+)
 from app.pipeline import QueryPipeline
 from app.prompts import PromptRegistry
+from app.schema.embeddings import OpenAIEmbedder
+from app.schema.retriever import SchemaRetriever
+from app.schema.store import SchemaStore, SchemaVersion
+from app.schema.sync import SchemaSyncService
 
 log = structlog.get_logger(__name__)
 
 
-def build_pipeline(settings: Settings, executor: ReadOnlyExecutor) -> QueryPipeline:
+@dataclass
+class Services:
+    pipeline: QueryPipeline
+    executor: ReadOnlyExecutor
+    store: SchemaStore | None
+    sync: SchemaSyncService | None
+
+
+def build_services(settings: Settings) -> Services:
+    executor = ReadOnlyExecutor(
+        {k: v.get_secret_value() for k, v in settings.database_urls.items()},
+        timeout_ms=settings.query_timeout_ms,
+        max_rows=settings.query_max_rows,
+    )
+    store = SchemaStore(settings.rag_database_url.get_secret_value())
     prompts = PromptRegistry(settings.prompts_dir, settings.prompt_version)
     # Fail fast on a broken prompt file rather than on the first request.
     prompts.get("sql_generation")
     prompts.get("result_explanation")
-    llm = (
-        OpenAIClient(
-            api_key=settings.openai_api_key.get_secret_value(),
+
+    llm: OpenAIClient | None = None
+    sync: SchemaSyncService | None = None
+    retriever: SchemaRetriever | None = None
+    if settings.openai_api_key:
+        key = settings.openai_api_key.get_secret_value()
+        llm = OpenAIClient(
+            api_key=key,
             model=settings.openai_model,
             temperature=settings.openai_temperature,
             timeout_s=settings.openai_timeout_s,
             prompts=prompts,
             base_url=settings.openai_base_url,
         )
-        if settings.openai_api_key
-        else None
-    )
-    if llm is None:
+        embedder = OpenAIEmbedder(
+            api_key=key,
+            model=settings.embedding_model,
+            timeout_s=settings.openai_timeout_s,
+            base_url=settings.openai_base_url,
+        )
+        sync = SchemaSyncService(
+            executor=executor, store=store, embedder=embedder, knowledge_dir=settings.knowledge_dir
+        )
+        retriever = SchemaRetriever(
+            store=store,
+            embedder=embedder,
+            sync=sync,
+            top_tables=settings.retrieval_top_tables,
+            max_tables=settings.retrieval_max_tables,
+            glossary_terms=settings.retrieval_glossary_terms,
+        )
+    else:
         log.warning("llm.not_configured", hint="set OPENAI_API_KEY")
-    return QueryPipeline(
+
+    pipeline = QueryPipeline(
         llm=llm,
+        retriever=retriever,
         executor=executor,
-        knowledge=KnowledgeStore(settings.knowledge_dir),
         max_rows=settings.query_max_rows,
         explanation_sample_rows=settings.explanation_sample_rows,
         model_name=settings.openai_model,
         prompt_version=settings.prompt_version,
     )
+    return Services(pipeline=pipeline, executor=executor, store=store, sync=sync)
 
 
-def create_app(
-    settings: Settings | None = None,
-    pipeline: QueryPipeline | None = None,
-    executor: ReadOnlyExecutor | None = None,
-) -> FastAPI:
+def version_out(v: SchemaVersion) -> SchemaVersionOut:
+    return SchemaVersionOut(
+        version_id=v.id,
+        version=v.version,
+        status=v.status,
+        fingerprint=v.fingerprint,
+        embedding_model=v.embedding_model,
+        document_count=v.document_count,
+        created_at=v.created_at,
+        activated_at=v.activated_at,
+    )
+
+
+def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
-    executor = executor or ReadOnlyExecutor(
-        {k: v.get_secret_value() for k, v in settings.database_urls.items()},
-        timeout_ms=settings.query_timeout_ms,
-        max_rows=settings.query_max_rows,
-    )
-    pipeline = pipeline or build_pipeline(settings, executor)
+    svc = services or build_services(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        executor.open()
+        svc.executor.open()
+        if svc.store:
+            svc.store.open()
         yield
-        executor.close()
+        if svc.store:
+            svc.store.close()
+        svc.executor.close()
 
     app = FastAPI(
         title="QueryPilot AI Service",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
         # Internal service: no public docs UI.
         docs_url=None,
@@ -102,18 +159,71 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    # Sync handler: FastAPI runs it in a worker thread, so the blocking LLM and
+    internal = [Depends(require_internal_token)]
+
+    # Sync handlers: FastAPI runs them in a worker thread, so the blocking LLM and
     # psycopg calls do not stall the event loop.
-    @app.post(
-        "/internal/v1/query",
-        dependencies=[Depends(require_internal_token)],
-        response_model=QueryResponse,
-    )
+    @app.post("/internal/v1/query", dependencies=internal, response_model=QueryResponse)
     def run_query(body: QueryRequest) -> QueryResponse:
         structlog.contextvars.bind_contextvars(
             tenant_id=str(body.tenant_id), user_id=str(body.user_id), database_id=body.database_id
         )
         log.info("query.received", question_length=len(body.question))
-        return pipeline.run(body)
+        return svc.pipeline.run(body)
+
+    @app.post("/internal/v1/schema/sync", dependencies=internal, response_model=SchemaSyncResponse)
+    def sync_schema(body: SchemaSyncRequest) -> SchemaSyncResponse:
+        structlog.contextvars.bind_contextvars(
+            tenant_id=str(body.tenant_id), database_id=body.database_id
+        )
+        if svc.sync is None:
+            return SchemaSyncResponse(
+                status="failed",
+                error=QueryError(
+                    code=ErrorCode.LLM_NOT_CONFIGURED,
+                    message="The embedding provider is not configured.",
+                ),
+            )
+        if not svc.executor.has_database(body.database_id):
+            return SchemaSyncResponse(
+                status="failed",
+                error=QueryError(
+                    code=ErrorCode.DATABASE_NOT_CONFIGURED, message="Unknown database."
+                ),
+            )
+        try:
+            result = svc.sync.sync(body.tenant_id, body.database_id, force=body.force)
+        except Exception as exc:
+            log.error("schema.sync_failed", error=type(exc).__name__, detail=str(exc)[:200])
+            return SchemaSyncResponse(
+                status="failed",
+                error=QueryError(
+                    code=ErrorCode.SCHEMA_SYNC_FAILED, message="Schema synchronization failed."
+                ),
+            )
+        return SchemaSyncResponse(
+            status=result.status,
+            version=version_out(result.version),
+            duration_ms=result.duration_ms,
+        )
+
+    @app.get("/internal/v1/schema", dependencies=internal, response_model=SchemaInfoResponse)
+    def get_schema(
+        tenant_id: Annotated[UUID, Query()],
+        database_id: Annotated[str, Query(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")],
+    ) -> SchemaInfoResponse:
+        if svc.store is None:
+            raise HTTPException(status_code=404, detail="schema not indexed")
+        versions = svc.store.list_versions(tenant_id, database_id)
+        active = next((v for v in versions if v.status == "active"), None)
+        if active is None:
+            raise HTTPException(status_code=404, detail="schema not indexed")
+        return SchemaInfoResponse(
+            active=version_out(active),
+            tables=active.metadata.tables,
+            relationships=[str(fk) for fk in active.metadata.foreign_keys],
+            glossary_terms=[g.term for g in active.metadata.glossary],
+            versions=[version_out(v) for v in versions],
+        )
 
     return app

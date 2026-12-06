@@ -15,6 +15,14 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
+export interface SchemaContext {
+  schemaVersionId: string;
+  schemaVersion: number;
+  tables: { name: string; reason: 'semantic' | 'definition' | 'relationship'; score: number | null }[];
+  glossaryTerms: string[];
+  relationships: string[];
+}
+
 export interface QueryRecord {
   id: string;
   tenantId: string;
@@ -36,6 +44,7 @@ export interface QueryRecord {
   promptVersion: string | null;
   model: string | null;
   tokenUsage: TokenUsage | null;
+  schemaContext: SchemaContext | null;
   createdAt: Date;
   completedAt: Date | null;
 }
@@ -56,6 +65,7 @@ export type QueryOutcome = Pick<
   | 'promptVersion'
   | 'model'
   | 'tokenUsage'
+  | 'schemaContext'
 > & { status: Exclude<QueryStatus, 'running'> };
 
 export interface QueryScope {
@@ -103,6 +113,7 @@ interface QueryRow {
   prompt_version: string | null;
   model: string | null;
   token_usage: TokenUsage | null;
+  schema_context: SchemaContext | null;
   created_at: Date;
   completed_at: Date | null;
 }
@@ -128,6 +139,7 @@ const toRecord = (r: QueryRow): QueryRecord => ({
   promptVersion: r.prompt_version,
   model: r.model,
   tokenUsage: r.token_usage,
+  schemaContext: r.schema_context,
   createdAt: r.created_at,
   completedAt: r.completed_at,
 });
@@ -150,7 +162,7 @@ export class PgQueryRepository implements QueryRepository {
          status = $2, generated_sql = $3, columns = $4, rows = $5, row_count = $6,
          truncated = $7, explanation = $8, chart = $9, error_code = $10, error_message = $11,
          execution_time_ms = $12, total_time_ms = $13, prompt_version = $14, model = $15,
-         token_usage = $16, completed_at = now()
+         token_usage = $16, schema_version_id = $17, schema_context = $18, completed_at = now()
        WHERE id = $1 RETURNING *`,
       [
         id,
@@ -169,6 +181,8 @@ export class PgQueryRepository implements QueryRepository {
         o.promptVersion,
         o.model,
         o.tokenUsage ? JSON.stringify(o.tokenUsage) : null,
+        o.schemaContext?.schemaVersionId ?? null,
+        o.schemaContext ? JSON.stringify(o.schemaContext) : null,
       ],
     );
     if (!rows[0]) throw new Error(`query ${id} not found`);

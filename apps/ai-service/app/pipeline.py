@@ -1,35 +1,59 @@
+from typing import Protocol
+from uuid import UUID
+
 import structlog
 
 from app.charts import suggest_chart
 from app.executor import ExecutionError, ReadOnlyExecutor, to_json_rows
-from app.knowledge import KnowledgeStore
 from app.llm import LLMClient, LLMError
-from app.models import ErrorCode, QueryError, QueryRequest, QueryResponse, TokenUsage
+from app.models import (
+    ErrorCode,
+    QueryError,
+    QueryRequest,
+    QueryResponse,
+    RetrievedTableOut,
+    SchemaContextOut,
+    TokenUsage,
+)
+from app.schema.retriever import SchemaContext
 from app.sql_guard import UnsafeSqlError, prepare_sql
 
 log = structlog.get_logger(__name__)
 
 
-class QueryPipeline:
-    """v0.1 linear pipeline: generate SQL -> pre-check -> execute -> chart -> explain.
+class Retriever(Protocol):
+    def retrieve(self, *, question: str, tenant_id: UUID, database_id: str) -> SchemaContext: ...
 
-    Replaced by a LangGraph workflow in v0.4.
+
+def context_out(ctx: SchemaContext) -> SchemaContextOut:
+    return SchemaContextOut(
+        schema_version_id=ctx.version_id,
+        schema_version=ctx.version,
+        tables=[RetrievedTableOut(name=t.name, reason=t.reason, score=t.score) for t in ctx.tables],
+        glossary_terms=[g.term for g in ctx.glossary],
+        relationships=[str(fk) for fk in ctx.relationships],
+    )
+
+
+class QueryPipeline:
+    """v0.2 linear pipeline: retrieve schema -> generate SQL -> pre-check -> execute
+    -> chart -> explain. Replaced by a LangGraph workflow in v0.4.
     """
 
     def __init__(
         self,
         *,
         llm: LLMClient | None,
+        retriever: Retriever | None,
         executor: ReadOnlyExecutor,
-        knowledge: KnowledgeStore,
         max_rows: int,
         explanation_sample_rows: int,
         model_name: str,
         prompt_version: str,
     ) -> None:
         self._llm = llm
+        self._retriever = retriever
         self._executor = executor
-        self._knowledge = knowledge
         self._max_rows = max_rows
         self._sample_rows = explanation_sample_rows
         self._model_name = model_name
@@ -38,6 +62,7 @@ class QueryPipeline:
     def run(self, request: QueryRequest) -> QueryResponse:
         usage = TokenUsage()
         sql: str | None = None
+        context: SchemaContextOut | None = None
 
         def failed(code: ErrorCode, message: str) -> QueryResponse:
             log.info("query.failed", error_code=code.value, token_usage=usage.total_tokens)
@@ -47,20 +72,39 @@ class QueryPipeline:
                 prompt_version=self._prompt_version,
                 model=self._model_name,
                 token_usage=usage,
+                schema_context=context,
                 error=QueryError(code=code, message=message),
             )
 
-        if self._llm is None:
+        if self._llm is None or self._retriever is None:
             return failed(ErrorCode.LLM_NOT_CONFIGURED, "The LLM provider is not configured.")
-        knowledge = self._knowledge.get(request.database_id)
-        if knowledge is None or not self._executor.has_database(request.database_id):
+        if not self._executor.has_database(request.database_id):
             return failed(ErrorCode.DATABASE_NOT_CONFIGURED, "Unknown database.")
+
+        try:
+            schema = self._retriever.retrieve(
+                question=request.question,
+                tenant_id=request.tenant_id,
+                database_id=request.database_id,
+            )
+        except Exception as exc:  # embedding API, index store or metadata extraction
+            log.error("schema.retrieval_failed", error=type(exc).__name__, detail=str(exc)[:200])
+            return failed(
+                ErrorCode.SCHEMA_RETRIEVAL_FAILED, "Could not load the database schema context."
+            )
+        context = context_out(schema)
+        log.info(
+            "schema.retrieved",
+            schema_version=schema.version,
+            tables=[t.name for t in schema.tables],
+            glossary=[g.term for g in schema.glossary],
+        )
 
         try:
             generation, gen_usage = self._llm.generate_sql(
                 question=request.question,
-                schema=knowledge.schema,
-                glossary=knowledge.glossary,
+                schema=schema.schema_text,
+                glossary=schema.glossary_text,
                 max_rows=self._max_rows,
             )
         except LLMError as exc:
@@ -127,4 +171,5 @@ class QueryPipeline:
             prompt_version=self._prompt_version,
             model=self._model_name,
             token_usage=usage,
+            schema_context=context,
         )

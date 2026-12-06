@@ -1,5 +1,7 @@
 import datetime as dt
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -66,6 +68,18 @@ class ReadOnlyExecutor:
 
     def has_database(self, database_id: str) -> bool:
         return database_id in self._pools
+
+    @contextmanager
+    def connection(self, database_id: str) -> Iterator[psycopg.Connection[Any]]:
+        """A read-only connection in an open READ ONLY transaction (metadata extraction)."""
+        pool = self._pools.get(database_id)
+        if pool is None:
+            raise ExecutionError(ErrorCode.DATABASE_NOT_CONFIGURED, "Unknown database.")
+        with pool.connection(timeout=10) as conn, conn.transaction():
+            conn.execute(
+                "SELECT set_config('statement_timeout', %s, true)", [f"{self._timeout_ms}ms"]
+            )
+            yield conn
 
     def execute(self, database_id: str, sql: str) -> ExecutionResult:
         pool = self._pools.get(database_id)

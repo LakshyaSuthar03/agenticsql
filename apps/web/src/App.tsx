@@ -7,6 +7,7 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AuthPage } from './pages/AuthPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { QueryDetailPage } from './pages/QueryDetailPage';
+import { SchemaPage } from './pages/SchemaPage';
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -36,6 +37,7 @@ export default function App() {
       <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
         <Route index element={<AnalyticsPage />} />
         <Route path="history" element={<HistoryPage />} />
+        <Route path="schema" element={<SchemaPage />} />
         <Route path="queries/:id" element={<QueryDetailPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

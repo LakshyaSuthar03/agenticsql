@@ -3,6 +3,7 @@ import type { QueryResult } from '../api/types';
 import { formatDuration, plural } from '../lib/format';
 import { AlertIcon, ChevronIcon, SparkIcon } from './Icons';
 import { ResultChart } from './ResultChart';
+import { SchemaContextPanel } from './SchemaContextPanel';
 import { ResultTable } from './ResultTable';
 import { SqlViewer } from './SqlViewer';
 import { StatusBadge } from './StatusBadge';
@@ -12,12 +13,14 @@ const ERROR_HINTS: Record<string, string> = {
   QUERY_TIMEOUT: 'Try narrowing the question, for example to a shorter time range.',
   LLM_NOT_CONFIGURED: 'Set OPENAI_API_KEY for the AI service and restart it.',
   AI_SERVICE_UNAVAILABLE: 'The AI service may be starting up. Try again in a moment.',
+  SCHEMA_RETRIEVAL_FAILED: 'The schema index could not be loaded. Try again, or re-sync it from the Schema page.',
 };
 
 export function ResultCard({ result }: { result: QueryResult }) {
   const chartable = result.chart !== null && result.chart.type !== 'table' && result.rows.length > 0;
   const [view, setView] = useState<'chart' | 'table'>(chartable ? 'chart' : 'table');
   const [sqlOpen, setSqlOpen] = useState(result.status === 'failed');
+  const [schemaOpen, setSchemaOpen] = useState(false);
 
   return (
     <article className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -63,20 +66,26 @@ export function ResultCard({ result }: { result: QueryResult }) {
           </div>
         )}
 
-        {result.generatedSql && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setSqlOpen((o) => !o)}
-              className="inline-flex items-center gap-1 text-sm font-medium text-slate-600 hover:text-slate-900"
-              aria-expanded={sqlOpen}
-            >
-              <ChevronIcon width={16} height={16} className={`transition-transform ${sqlOpen ? 'rotate-90' : ''}`} />
-              Generated SQL
-            </button>
-            {sqlOpen && <div className="mt-2"><SqlViewer sql={result.generatedSql} /></div>}
+        {(result.schemaContext || result.generatedSql) && (
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            {result.schemaContext && (
+              <Disclosure open={schemaOpen} onToggle={() => setSchemaOpen((o) => !o)}>
+                Schema context
+                <span className="font-normal text-slate-400">
+                  {' '}
+                  ({result.schemaContext.tables.length} tables)
+                </span>
+              </Disclosure>
+            )}
+            {result.generatedSql && (
+              <Disclosure open={sqlOpen} onToggle={() => setSqlOpen((o) => !o)}>
+                Generated SQL
+              </Disclosure>
+            )}
           </div>
         )}
+        {schemaOpen && result.schemaContext && <SchemaContextPanel context={result.schemaContext} />}
+        {sqlOpen && result.generatedSql && <SqlViewer sql={result.generatedSql} />}
       </div>
 
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-500">
@@ -100,6 +109,20 @@ function Tab({ active, onClick, children }: { active: boolean; onClick: () => vo
       onClick={onClick}
       className={`-mb-px border-b-2 px-3 py-1.5 text-sm font-medium ${active ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
     >
+      {children}
+    </button>
+  );
+}
+
+function Disclosure({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className="inline-flex items-center gap-1 text-sm font-medium text-slate-600 hover:text-slate-900"
+      aria-expanded={open}
+    >
+      <ChevronIcon width={16} height={16} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
       {children}
     </button>
   );

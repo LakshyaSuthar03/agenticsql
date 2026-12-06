@@ -6,16 +6,16 @@ import pytest
 
 from app.config import REPO_ROOT
 from app.executor import to_json_value
-from app.knowledge import KnowledgeStore
 from app.prompts import PromptRegistry
 
 
-def test_prompts_render_with_all_placeholders() -> None:
-    registry = PromptRegistry(REPO_ROOT / "prompts", "v1")
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_prompts_render_with_all_placeholders(version: str) -> None:
+    registry = PromptRegistry(REPO_ROOT / "prompts", version)
     system, user = registry.get("sql_generation").render(
         schema="S", glossary="G", question="Q?", max_rows=500
     )
-    assert "LIMIT 500" in system and "Schema:\nS" in system
+    assert "LIMIT 500" in system and "\nS\n" in system and "\nG" in system
     assert user == "Question: Q?"
     system, user = registry.get("result_explanation").render(
         question="Q", row_count=1, truncated_note="", columns="a", sample_size=1, rows="[[1]]"
@@ -32,15 +32,6 @@ def test_missing_placeholder_raises() -> None:
 def test_unknown_prompt_version() -> None:
     with pytest.raises(FileNotFoundError):
         PromptRegistry(REPO_ROOT / "prompts", "v999")
-
-
-def test_knowledge_store() -> None:
-    store = KnowledgeStore(REPO_ROOT / "knowledge")
-    knowledge = store.get("demo-db")
-    assert knowledge is not None
-    assert "order_items" in knowledge.schema
-    assert "Revenue" in knowledge.glossary
-    assert store.get("nope") is None
 
 
 @pytest.mark.parametrize(

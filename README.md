@@ -1,8 +1,8 @@
 # QueryPilot
 
-**AI-powered text-to-SQL analytics agent.** Ask a question about a PostgreSQL database in plain English. QueryPilot generates SQL with an LLM and runs it with a read-only database role. It then shows the results as a table and a chart, with a short explanation.
+**AI-powered text-to-SQL analytics agent.** Ask a question about a PostgreSQL database in plain English. QueryPilot finds the relevant part of the schema, generates SQL with an LLM, and runs it with a read-only database role. It then shows the results as a table and a chart, with a short explanation.
 
-> Current release: **v0.1.0 — Basic text-to-SQL.** See [CHANGELOG.md](CHANGELOG.md). Schema RAG (v0.2), SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
+> Current release: **v0.2.0 — Schema-aware RAG.** See [CHANGELOG.md](CHANGELOG.md). SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
 
 ```
 React (Vite, Tailwind, Recharts) ──▶ Node/Express API ──▶ FastAPI AI service ──▶ OpenAI
@@ -11,9 +11,14 @@ React (Vite, Tailwind, Recharts) ──▶ Node/Express API ──▶ FastAPI AI
                                   querypilot_app          demo_ecommerce   (one PostgreSQL 17 instance)
 ```
 
-## What v0.1.0 does
+## What it does
 
 - Register and sign in. Users get a JWT; tenant and user identity come from the token, never from the browser.
+- **Schema-aware retrieval (v0.2):**
+  - Schema metadata (tables, columns, types, keys, CHECK values, comments) and the approved business glossary are extracted and embedded into **pgvector**.
+  - Each question retrieves only the relevant tables. It also gets the tables its business definitions require and the foreign-key bridge tables needed to join them.
+  - The retrieved context is shown on every result and stored with the query.
+- **Versioned schema index:** a sync re-indexes only when the metadata fingerprint changes. The first question builds the index automatically, and the **Schema** page lets you inspect and re-sync it.
 - Ask a question in a chat-style dashboard and get back:
   - the generated SQL
   - a results table
@@ -35,7 +40,7 @@ Requirements: Docker with Compose v2. The commands below generate local secrets.
 ```bash
 cp .env.example .env
 # Replace each change-me value; for example:
-for k in POSTGRES_PASSWORD APP_DB_PASSWORD DEMO_OWNER_PASSWORD READONLY_DB_PASSWORD; do
+for k in POSTGRES_PASSWORD APP_DB_PASSWORD AI_DB_PASSWORD DEMO_OWNER_PASSWORD READONLY_DB_PASSWORD; do
   sed -i "s/^$k=.*/$k=$(openssl rand -hex 16)/" .env
 done
 sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/; s/^AI_SERVICE_TOKEN=.*/AI_SERVICE_TOKEN=$(openssl rand -hex 32)/" .env
@@ -47,18 +52,27 @@ docker compose up -d --build --wait
 
 Open **http://localhost:8080**, create an account and ask a question.
 
-On first start:
-- Postgres creates the roles and databases (`db/init/`).
-- The one-off `migrate` service applies migrations and seeds the demo data.
-- The API and AI service start once that job succeeds.
+On every start, the one-off `migrate` service runs three steps:
+1. **Provisions** roles, databases, privileges and the pgvector extension as superuser. This is idempotent; see `db/src/provision.ts`.
+2. **Applies** migrations.
+3. **Seeds** the demo data if the database is empty.
+
+The API and AI service start once that job succeeds.
+
+### Upgrading from v0.1.0
+
+1. Add `AI_DB_PASSWORD` (new) and optionally `EMBEDDING_MODEL` to `.env`.
+2. Run `docker compose up -d --build --wait`.
+
+Provisioning creates the new `qp_ai` role and the extension on your existing volume, and the migrations add the `rag` schema. No data is lost. The schema index is built on the first question or the first sync.
 
 ### No OpenAI key? Use the mock LLM
 
-`docker-compose.mock-llm.yml` points the AI service at a small OpenAI-compatible mock (`scripts/mock-llm/server.py`). The mock answers a fixed set of questions with canned SQL. Everything else (LangChain client, execution, charts, history) is real. Use it for demos without a key and for end-to-end tests:
+`docker-compose.mock-llm.yml` points the AI service at a small OpenAI-compatible mock (`scripts/mock-llm/server.py`). The mock answers a fixed set of questions with canned SQL and returns deterministic **lexical** embeddings (hashed word stems). Retrieval therefore works when a question shares words with the schema descriptions, but has none of the semantic quality of a real model. Everything else (LangChain client, pgvector index, execution, charts, history) is real. Use it for demos without a key and for end-to-end tests:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.mock-llm.yml up -d --build --wait
-npm run e2e:mock      # 70+ end-to-end checks against the running stack
+npm run e2e:mock      # ~95 end-to-end checks against the running stack
 ```
 
 The questions the mock knows are listed in `CANNED` in `scripts/mock-llm/server.py`. They include three deliberately bad outputs, to demonstrate the safety layers: `delete`, `slow` and `broken`.
@@ -79,13 +93,15 @@ docker compose up -d postgres
 
 # Connection URLs for host processes (127.0.0.1:5432):
 set -a; . ./.env; set +a
+export ADMIN_DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/postgres"
 export APP_DATABASE_URL="postgres://qp_app:$APP_DB_PASSWORD@127.0.0.1:5432/querypilot_app"
 export DEMO_OWNER_DATABASE_URL="postgres://qp_demo_owner:$DEMO_OWNER_PASSWORD@127.0.0.1:5432/demo_ecommerce"
-npm run db:migrate && npm run db:seed
+npm run db:provision && npm run db:migrate && npm run db:seed
 
 # AI service (port 8000)
 (cd apps/ai-service && \
   DATABASE_URLS="{\"demo-db\": \"postgresql://qp_readonly:$READONLY_DB_PASSWORD@127.0.0.1:5432/demo_ecommerce\"}" \
+  RAG_DATABASE_URL="postgresql://qp_ai:$AI_DB_PASSWORD@127.0.0.1:5432/querypilot_app" \
   uv run uvicorn app.server:app --reload --port 8000)
 
 # API (port 4000), in another shell with the same exports
@@ -101,8 +117,8 @@ Re-seed the demo data from scratch with `npm run seed -w db -- --reset`.
 
 | Command | What it covers |
 |---|---|
-| `npm run test:ai` | AI service: SQL pre-check, chart heuristic, prompt rendering, API contract (fake LLM), plus **integration tests against the real read-only role** (writes, DDL, data-modifying CTEs, hidden schemas, timeout, row cap) when `TEST_READONLY_DATABASE_URL` is set |
-| `npm test -w apps/api` | API: auth, validation, tenant/user scoping, AI-failure handling, error envelopes, AI client; **Postgres repository tests** when `TEST_APP_DATABASE_URL` is set |
+| `npm run test:ai` | AI service unit tests: SQL pre-check, chart heuristic, prompts, glossary parsing, documents, fingerprints, table ranking and FK path expansion, API contract (fake LLM and retriever). **Integration tests** run against real Postgres when the `TEST_*` variables are set: the read-only role (writes, DDL, data-modifying CTEs, hidden schemas, timeout, row cap), and schema extraction, sync versioning, concurrent syncs, tenant-scoped vector search and retrieval |
+| `npm test -w apps/api` | API: auth, validation, tenant/user scoping, schema routes, AI-failure handling, error envelopes, AI client; **Postgres repository tests** when `TEST_APP_DATABASE_URL` is set |
 | `npm test -w apps/web` | Chart data pivoting and formatting |
 | `npm run lint:ai`, `npm run typecheck` | ruff + mypy `--strict`; `tsc` strict across all TS workspaces |
 | `npm run e2e:mock` / `npm run e2e` | Full-stack smoke test through the web proxy, with the mock LLM or a real one |
@@ -112,6 +128,7 @@ The integration tests need these variables:
 ```bash
 export TEST_READONLY_DATABASE_URL="postgresql://qp_readonly:$READONLY_DB_PASSWORD@127.0.0.1:5432/demo_ecommerce"
 export TEST_APP_DATABASE_URL="postgres://qp_app:$APP_DB_PASSWORD@127.0.0.1:5432/querypilot_app"
+export TEST_RAG_DATABASE_URL="postgresql://qp_ai:$AI_DB_PASSWORD@127.0.0.1:5432/querypilot_app"
 ```
 
 ## Repository layout
@@ -119,10 +136,10 @@ export TEST_APP_DATABASE_URL="postgres://qp_app:$APP_DB_PASSWORD@127.0.0.1:5432/
 ```
 apps/web/          React + TypeScript + Vite + Tailwind + Recharts
 apps/api/          Express 5 + TypeScript: auth, validation, history, AI-service client
-apps/ai-service/   FastAPI + LangChain: SQL generation, read-only execution, charts, explanations
-db/                SQL migrations (node-pg-migrate), role/database init, deterministic seed
-prompts/v1/        Version-controlled prompt templates (version is stored on every query)
-knowledge/demo-db/ Schema description and authoritative business glossary used in prompts
+apps/ai-service/   FastAPI + LangChain: schema RAG (app/schema), SQL generation, read-only execution, charts
+db/                Provisioning, SQL migrations (node-pg-migrate), deterministic seed
+prompts/v1, v2/    Version-controlled prompt templates (version is stored on every query)
+knowledge/demo-db/ Approved business glossary (indexed for retrieval)
 scripts/           End-to-end smoke test and the OpenAI-compatible mock
 ```
 
@@ -138,5 +155,7 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 
 - **Every query fails with `LLM_NOT_CONFIGURED`.** Set `OPENAI_API_KEY` in `.env`, then run `docker compose up -d ai-service`.
 - **The model rejects `temperature`.** Some reasoning models only accept the default; set `OPENAI_TEMPERATURE=1`.
-- **You changed a DB password in `.env` after the first start.** Roles are created only when the volume is empty. Run `docker compose down -v` to recreate them; this deletes all data.
+- **You changed a DB password in `.env`.** Run `docker compose up -d --build --wait`. Provisioning re-applies role passwords on every start.
+- **Queries fail with `SCHEMA_RETRIEVAL_FAILED`.** The embedding call or the index store failed; check the `ai-service` logs. Building the index needs the same `OPENAI_API_KEY` as SQL generation.
+- **Retrieval missed a table after a schema change.** The index updates only on sync. Open **Schema** and click **Sync**, or call `POST /api/v1/schema/sync`.
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.

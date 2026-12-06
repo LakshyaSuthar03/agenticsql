@@ -1,6 +1,6 @@
-# Security (v0.1.0)
+# Security (v0.2.0)
 
-QueryPilot runs SQL written by an LLM, so it treats that SQL as untrusted input. This document lists the controls in place in v0.1.0 and the gaps that later releases will close.
+QueryPilot runs SQL written by an LLM, so it treats that SQL as untrusted input. This document lists the controls in place in v0.2.0 and the gaps that later releases will close.
 
 ## Running generated SQL
 
@@ -16,6 +16,16 @@ The database is the security boundary. A string check is not.
 | Hidden metadata | Migration bookkeeping lives in a `migrations` schema that `qp_readonly` cannot use | integration tests |
 | Pre-check | One statement starting with `SELECT` or `WITH` (`app/sql_guard.py`). This gives a clear error early but is **not relied on for safety**. | unit tests |
 | Separation | Only the AI service holds the read-only URL. The API's pool (`qp_app`) never runs generated SQL and cannot reach the analytics database. | design; see ARCHITECTURE.md |
+
+## Schema index (v0.2)
+
+- **Metadata only.** The index holds table and column names, types, keys, CHECK-constraint value lists, comments and the approved glossary. It never reads or embeds data rows (`app/schema/extractor.py` only queries `information_schema` and `pg_catalog`).
+- **The index mirrors permissions.** Extraction runs as `qp_readonly` and keeps only objects that role can `SELECT`. Tables the executor cannot query are never described to the model. Migration bookkeeping, in a separate schema, is excluded.
+- **Separate role.** `qp_ai` can read and write `querypilot_app.rag` only. It has `USAGE` on `public` to resolve the `vector` type, but no privileges on `users`, `queries` or any other app table (verified: `permission denied for table users`).
+- **Tenant filters everywhere.** `tenant_id` and `database_id` come from the verified JWT via the API. They are columns on every vector row, and every search and version lookup filters on them. Integration tests check that a different tenant id returns nothing.
+- **Approved definitions only.** Business definitions come from a version-controlled glossary file, and descriptions come from `COMMENT ON` statements in a migration. The LLM never writes either.
+- **Provisioning credentials.** Only the one-off `migrate` job receives the Postgres superuser URL, to create roles and the pgvector extension. Long-running services never get it.
+- **Data sent to the embedding provider:** schema documents at sync time, and the question text at query time.
 
 Even if the pre-check is bypassed, a write fails twice: once on privileges (`permission denied`) and once on the read-only transaction.
 
@@ -46,7 +56,8 @@ Even if the pre-check is bypassed, a write fails twice: once on privileges (`per
 
 | Gap | Risk | Plan |
 |---|---|---|
-| No SQLGlot AST validation, table or column allowlists, or forced `LIMIT` | The model could read any table the read-only role can see, including `customers.email`, which is PII | v0.3 |
+| No SQLGlot AST validation, table or column allowlists, or forced `LIMIT` | The model could read any table the read-only role can see, including `customers.email`, which is PII. Retrieval narrows what the model is *shown*, but it is not an access control. | v0.3 |
+| Any tenant member can trigger a schema sync | Unchanged syncs make no embedding calls, but `force: true` re-embeds and costs tokens | v1.0: admin-only sync and rate limits |
 | No rate limiting on login or queries | Brute-force attempts and LLM cost abuse | v1.0 (Redis) |
 | Tokens are kept in `sessionStorage` | Any XSS could read them. Mitigated by the CSP and by not rendering HTML from data; httpOnly cookies plus CSRF protection are the alternative. | revisit in v1.0 |
 | Self-registration into one demo tenant | Fine for a demo; there is no invitation or tenant administration | v1.0 user management |

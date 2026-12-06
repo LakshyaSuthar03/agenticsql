@@ -48,16 +48,18 @@ class Case:
     rows: int | None = None
     first_row: list[Any] | None = None
     mock_only: bool = False
+    # Tables the schema context must include (checked against any embedding model).
+    tables: tuple[str, ...] = ()
 
 
 CASES = [
     Case("What is the total revenue and average order value?", chart="metric", rows=1),
     Case("Show monthly revenue for 2026", chart="line", rows=11),
     Case("Show monthly revenue by category for 2026", chart="line"),
-    Case("Top 5 products by revenue", chart="bar", rows=5),
-    Case("Revenue by category", chart="bar", rows=8),
-    Case("How many orders are in each status?", chart="bar", rows=6),
-    Case("Which payment methods are used most often?", chart="bar", rows=5),
+    Case("Top 5 products by revenue", chart="bar", rows=5, tables=("products", "order_items", "orders")),
+    Case("Revenue by category", chart="bar", rows=8, tables=("categories", "products", "order_items", "orders")),
+    Case("How many orders are in each status?", chart="bar", rows=6, tables=("orders",)),
+    Case("Which payment methods are used most often?", chart="bar", rows=5, tables=("payments",)),
     Case("How many total orders are there?", chart="metric", rows=1, first_row=[600]),
     Case("What is the weather in Paris?", status="failed", error_code="QUESTION_NOT_ANSWERABLE"),
     Case("Please delete all orders", status="failed", error_code="UNSAFE_SQL", mock_only=True),
@@ -91,6 +93,31 @@ def main() -> int:
     status, _ = call(base, "POST", "/analytics/query", {"question": "Revenue?", "databaseId": "x-db"}, token)
     check(status == 404, "query against a database outside the tenant is rejected")
 
+    print("schema index")
+    # The index may already exist (e.g. built by a previous run); force a fresh version
+    # so the checks below are deterministic about versions.
+    status, body = call(base, "POST", "/schema/sync", {"databaseId": "demo-db", "force": True}, token)
+    check(status == 200 and body["data"]["status"] == "created", "forced sync creates a new version")
+    version = body["data"]["version"]["version"] if status == 200 else None
+    status, body = call(base, "POST", "/schema/sync", {"databaseId": "demo-db"}, token)
+    check(status == 200 and body["data"]["status"] == "unchanged", "sync without changes is a no-op")
+    check(status == 200 and body["data"]["version"]["version"] == version, "no-op sync keeps the version")
+    status, body = call(base, "GET", "/schema?databaseId=demo-db", token=token)
+    schema = body.get("data", {})
+    table_names = sorted(t["name"] for t in schema.get("tables", []))
+    check(status == 200 and schema["active"]["version"] == version, "schema info shows the active version")
+    check(
+        table_names == ["categories", "customers", "order_items", "orders", "payments", "products"],
+        "all six demo tables are indexed",
+    )
+    check(len(schema.get("relationships", [])) == 5, "five foreign-key relationships extracted")
+    check("Revenue" in schema.get("glossaryTerms", []), "glossary terms indexed")
+    orders = next((t for t in schema.get("tables", []) if t["name"] == "orders"), {})
+    status_col = next((c for c in orders.get("columns", []) if c["name"] == "status"), {})
+    check("completed" in status_col.get("allowedValues", []), "CHECK-constraint values extracted")
+    status, _ = call(base, "GET", "/schema?databaseId=x-db", token=token)
+    check(status == 404, "schema of a database outside the tenant is rejected")
+
     print("questions")
     ids: list[str] = []
     for case in CASES:
@@ -111,6 +138,14 @@ def main() -> int:
             check(got_error == case.error_code, f"{case.question}: error {case.error_code}")
             continue
         check(bool(data.get("generatedSql")), f"{case.question}: has SQL")
+        ctx = data.get("schemaContext") or {}
+        retrieved = [t["name"] for t in ctx.get("tables", [])]
+        print(f"     retrieved: {retrieved} glossary={ctx.get('glossaryTerms')}")
+        check(bool(retrieved), f"{case.question}: schema context recorded")
+        check(ctx.get("schemaVersion") == version, f"{case.question}: uses the active schema version")
+        if case.tables:
+            missing = set(case.tables) - set(retrieved)
+            check(not missing, f"{case.question}: retrieved {sorted(case.tables)}")
         check(len(data.get("columns", [])) > 0, f"{case.question}: has columns")
         if args.mock:
             if case.rows is not None:

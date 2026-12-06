@@ -5,9 +5,9 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.executor import ExecutionError, ExecutionResult
-from app.main import create_app
+from app.main import Services, create_app
 from app.models import ErrorCode, SqlGeneration
-from tests.conftest import TOKEN, FakeExecutor, FakeLLM, make_pipeline
+from tests.conftest import TOKEN, VERSION_ID, FakeExecutor, FakeLLM, FakeRetriever, make_pipeline
 
 BODY = {
     "request_id": "req-1",
@@ -18,15 +18,20 @@ BODY = {
 }
 
 
-def client_for(llm: FakeLLM | None, executor: FakeExecutor | None = None) -> TestClient:
+def client_for(
+    llm: FakeLLM | None,
+    executor: FakeExecutor | None = None,
+    retriever: FakeRetriever | None = None,
+) -> TestClient:
     executor = executor or FakeExecutor()
-    settings = Settings(ai_service_token=TOKEN)  # type: ignore[arg-type]
-    app = create_app(
-        settings=settings,
-        pipeline=make_pipeline(llm, executor),
+    settings = Settings(ai_service_token=TOKEN, rag_database_url="postgresql://unused")  # type: ignore[arg-type]
+    services = Services(
+        pipeline=make_pipeline(llm, executor, retriever),
         executor=executor,  # type: ignore[arg-type]
+        store=None,
+        sync=None,
     )
-    return TestClient(app)
+    return TestClient(create_app(settings=settings, services=services))
 
 
 def post(client: TestClient, body: dict[str, object] | None = None, token: str | None = TOKEN):
@@ -65,8 +70,60 @@ def test_happy_path() -> None:
     }
     assert data["explanation"] == "Explained."
     assert data["token_usage"]["total_tokens"] == 180
-    assert data["prompt_version"] == "v1"
+    assert data["prompt_version"] == "v2"
     assert executor.executed == ["SELECT 1 AS n"]
+    assert data["schema_context"] == {
+        "schema_version_id": str(VERSION_ID),
+        "schema_version": 3,
+        "tables": [
+            {"name": "categories", "reason": "semantic", "score": 0.61},
+            {"name": "products", "reason": "relationship", "score": None},
+        ],
+        "glossary_terms": ["Revenue"],
+        "relationships": ["products.category_id -> categories.id"],
+    }
+
+
+def test_retrieved_context_is_what_the_llm_sees() -> None:
+    llm, retriever = FakeLLM(), FakeRetriever()
+    post(client_for(llm, retriever=retriever))
+    assert retriever.calls[0]["question"] == "Revenue by category"
+    assert retriever.calls[0]["database_id"] == "demo-db"
+    assert str(retriever.calls[0]["tenant_id"]) == BODY["tenant_id"]
+    assert llm.generate_calls[0]["schema"] == "Table categories\n  id integer"
+    assert llm.generate_calls[0]["glossary"] == "## Revenue\ncompleted orders"
+
+
+def test_retrieval_failure_is_reported_and_nothing_runs() -> None:
+    llm, executor = FakeLLM(), FakeExecutor()
+    data = post(client_for(llm, executor, FakeRetriever(fail=True))).json()
+    assert data["error"]["code"] == ErrorCode.SCHEMA_RETRIEVAL_FAILED
+    assert "embedding" not in data["error"]["message"]
+    assert llm.generate_calls == [] and executor.executed == []
+
+
+def test_schema_endpoints_without_index_or_llm() -> None:
+    client = client_for(None)
+    headers = {"x-internal-token": TOKEN}
+    sync = client.post(
+        "/internal/v1/schema/sync",
+        json={"tenant_id": BODY["tenant_id"], "database_id": "demo-db"},
+        headers=headers,
+    ).json()
+    assert sync["status"] == "failed"
+    assert sync["error"]["code"] == ErrorCode.LLM_NOT_CONFIGURED
+    got = client.get(
+        "/internal/v1/schema",
+        params={"tenant_id": BODY["tenant_id"], "database_id": "demo-db"},
+        headers=headers,
+    )
+    assert got.status_code == 404
+    assert (
+        client.get(
+            "/internal/v1/schema", params={"tenant_id": BODY["tenant_id"], "database_id": "demo-db"}
+        ).status_code
+        == 401
+    )
 
 
 def test_llm_not_configured() -> None:

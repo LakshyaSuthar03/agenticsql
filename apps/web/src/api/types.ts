@@ -21,6 +21,14 @@ export interface ChartSpec {
   seriesKey: string | null;
 }
 
+export interface SchemaContext {
+  schemaVersionId: string;
+  schemaVersion: number;
+  tables: { name: string; reason: 'semantic' | 'definition' | 'relationship'; score: number | null }[];
+  glossaryTerms: string[];
+  relationships: string[];
+}
+
 export interface QueryResult {
   queryId: string;
   databaseId: string;
@@ -38,6 +46,7 @@ export interface QueryResult {
   promptVersion: string | null;
   model: string | null;
   tokenUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
+  schemaContext: SchemaContext | null;
   error: { code: string; message: string } | null;
   createdAt: string;
   completedAt: string | null;
@@ -56,4 +65,41 @@ export interface HistoryItem {
 export interface AnalyticsDatabase {
   id: string;
   displayName: string;
+}
+
+export interface SchemaVersion {
+  versionId: string;
+  version: number;
+  status: string;
+  fingerprint: string;
+  embeddingModel: string;
+  documentCount: number;
+  createdAt: string;
+  activatedAt: string | null;
+}
+
+export interface SchemaColumn {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  description: string | null;
+  isPrimaryKey: boolean;
+  references: string | null;
+  allowedValues: string[];
+}
+
+export interface SchemaInfo {
+  databaseId: string;
+  active: SchemaVersion;
+  tables: { name: string; description: string | null; columns: SchemaColumn[] }[];
+  relationships: string[];
+  glossaryTerms: string[];
+  versions: SchemaVersion[];
+}
+
+export interface SchemaSyncResult {
+  databaseId: string;
+  status: 'created' | 'unchanged';
+  version: SchemaVersion;
+  durationMs: number;
 }

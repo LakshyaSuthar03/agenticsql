@@ -35,6 +35,7 @@ export const toQueryDto = (q: QueryRecord) => ({
   promptVersion: q.promptVersion,
   model: q.model,
   tokenUsage: q.tokenUsage,
+  schemaContext: q.schemaContext,
   error: q.errorCode ? { code: q.errorCode, message: q.errorMessage ?? '' } : null,
   createdAt: q.createdAt.toISOString(),
   completedAt: q.completedAt?.toISOString() ?? null,

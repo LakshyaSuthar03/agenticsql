@@ -47,6 +47,20 @@ describe('HttpAiClient', () => {
     }
   });
 
+  it('accepts responses from v0.1 services without schema_context', async () => {
+    const { schema_context: _omit, ...legacy } = completedAiResponse;
+    const client = new HttpAiClient('http://ai:8000', 'secret-token-123456', 1000, vi.fn(async () => jsonResponse(legacy)));
+    expect((await client.runQuery(request)).schema_context).toBeNull();
+  });
+
+  it('maps a 404 schema lookup to null and sends scope as query params', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ detail: 'schema not indexed' }, 404));
+    const client = new HttpAiClient('http://ai:8000', 'secret-token-123456', 1000, fetchMock);
+    const scope = { requestId: 'req-12345678', tenantId: 't-1', databaseId: 'demo-db' };
+    expect(await client.getSchema(scope)).toBeNull();
+    expect(String(fetchMock.mock.calls[0]![0])).toBe('http://ai:8000/internal/v1/schema?tenant_id=t-1&database_id=demo-db');
+  });
+
   it('times out', async () => {
     const slow: typeof fetch = (_url, init) =>
       new Promise((_resolve, reject) => {

@@ -1,4 +1,12 @@
-import type { AnalyticsDatabase, AuthResult, HistoryItem, QueryResult, User } from './types';
+import type {
+  AnalyticsDatabase,
+  AuthResult,
+  HistoryItem,
+  QueryResult,
+  SchemaInfo,
+  SchemaSyncResult,
+  User,
+} from './types';
 
 const TOKEN_KEY = 'querypilot.token';
 
@@ -67,6 +75,9 @@ export const api = {
   runQuery: (input: { question: string; databaseId: string }) =>
     request<QueryResult>('POST', '/analytics/query', input),
   getQuery: (id: string) => request<QueryResult>('GET', `/analytics/query/${encodeURIComponent(id)}`),
+  schema: (databaseId: string) => request<SchemaInfo>('GET', `/schema?databaseId=${encodeURIComponent(databaseId)}`),
+  syncSchema: (databaseId: string, force = false) =>
+    request<SchemaSyncResult>('POST', '/schema/sync', { databaseId, force }),
   history: (cursor?: string) =>
     request<{ items: HistoryItem[]; nextCursor: string | null }>(
       'GET',

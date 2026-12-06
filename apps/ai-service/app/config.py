@@ -21,9 +21,16 @@ class Settings(BaseSettings):
     openai_temperature: float = 0.0
     openai_timeout_s: float = 30.0
 
-    prompt_version: str = Field(default="v1", pattern=r"^v\d+$")
+    prompt_version: str = Field(default="v2", pattern=r"^v\d+$")
     prompts_dir: Path = REPO_ROOT / "prompts"
     knowledge_dir: Path = REPO_ROOT / "knowledge"
+
+    embedding_model: str = "text-embedding-3-small"
+    # Schema index (pgvector) in the app database, role qp_ai.
+    rag_database_url: SecretStr
+    retrieval_top_tables: int = Field(default=3, ge=1, le=20)
+    retrieval_max_tables: int = Field(default=8, ge=1, le=50)
+    retrieval_glossary_terms: int = Field(default=3, ge=0, le=20)
 
     # database_id -> connection URL for the read-only role, as JSON.
     database_urls: dict[str, SecretStr] = Field(default_factory=dict)

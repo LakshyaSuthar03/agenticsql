@@ -44,6 +44,16 @@ describe('analytics', () => {
       executionTimeMs: 12,
       promptVersion: 'v1',
       tokenUsage: { inputTokens: 900, outputTokens: 80, totalTokens: 980 },
+      schemaContext: {
+        schemaVersionId: '11111111-1111-4111-8111-111111111111',
+        schemaVersion: 2,
+        tables: [
+          { name: 'categories', reason: 'semantic', score: 0.62 },
+          { name: 'products', reason: 'relationship', score: null },
+        ],
+        glossaryTerms: ['Revenue'],
+        relationships: ['products.category_id -> categories.id'],
+      },
       error: null,
     });
     // Tenant and user identity come from the token, not the body.

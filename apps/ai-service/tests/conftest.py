@@ -1,21 +1,25 @@
+import hashlib
+import math
 import os
+import re
+import uuid
 from typing import Any
 
 import pytest
 
-from app.config import REPO_ROOT
 from app.executor import ExecutionError, ExecutionResult
-from app.knowledge import KnowledgeStore
 from app.llm import LLMError
 from app.models import ErrorCode, SqlGeneration, TokenUsage
 from app.pipeline import QueryPipeline
+from app.schema.models import ForeignKey, GlossaryTerm
+from app.schema.retriever import RetrievedTable, SchemaContext
 
 TOKEN = "test-internal-token-1234567890"
 
 
 class FakeLLM:
     model_name = "fake-model"
-    prompt_version = "v1"
+    prompt_version = "v2"
 
     def __init__(
         self,
@@ -29,9 +33,11 @@ class FakeLLM:
         )
         self.fail_generate = fail_generate
         self.fail_explain = fail_explain
+        self.generate_calls: list[dict[str, Any]] = []
         self.explain_calls: list[dict[str, Any]] = []
 
-    def generate_sql(self, **_: Any) -> tuple[SqlGeneration, TokenUsage]:
+    def generate_sql(self, **kwargs: Any) -> tuple[SqlGeneration, TokenUsage]:
+        self.generate_calls.append(kwargs)
         if self.fail_generate:
             raise LLMError("boom")
         return self.generation, TokenUsage(input_tokens=100, output_tokens=20, total_tokens=120)
@@ -41,6 +47,36 @@ class FakeLLM:
         if self.fail_explain:
             raise LLMError("boom")
         return "Explained.", TokenUsage(input_tokens=50, output_tokens=10, total_tokens=60)
+
+
+VERSION_ID = uuid.UUID(int=7)
+
+
+class FakeRetriever:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[dict[str, Any]] = []
+
+    def retrieve(self, **kwargs: Any) -> SchemaContext:
+        self.calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError("embedding API down")
+        return SchemaContext(
+            version_id=VERSION_ID,
+            version=3,
+            tables=[
+                RetrievedTable("categories", "semantic", 0.61),
+                RetrievedTable("products", "relationship", None),
+            ],
+            glossary=[GlossaryTerm(term="Revenue", definition="completed orders", tables=[])],
+            relationships=[
+                ForeignKey(
+                    table="products", column="category_id", ref_table="categories", ref_column="id"
+                )
+            ],
+            schema_text="Table categories\n  id integer",
+            glossary_text="## Revenue\ncompleted orders",
+        )
 
 
 class FakeExecutor:
@@ -72,16 +108,46 @@ class FakeExecutor:
         return self.result
 
 
-def make_pipeline(llm: FakeLLM | None, executor: FakeExecutor) -> QueryPipeline:
+def make_pipeline(
+    llm: FakeLLM | None, executor: FakeExecutor, retriever: FakeRetriever | None = None
+) -> QueryPipeline:
     return QueryPipeline(
         llm=llm,
+        retriever=retriever if retriever is not None else FakeRetriever(),
         executor=executor,  # type: ignore[arg-type]
-        knowledge=KnowledgeStore(REPO_ROOT / "knowledge"),
         max_rows=500,
         explanation_sample_rows=20,
         model_name="fake-model",
-        prompt_version="v1",
+        prompt_version="v2",
     )
+
+
+class HashEmbedder:
+    """Deterministic lexical embedder (same idea as scripts/mock-llm)."""
+
+    model_name = "hash-embedder"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def _embed(self, text: str) -> list[float]:
+        vector = [0.0] * 1536
+        for word in re.findall(r"[a-z]+", text.lower()):
+            for suffix, repl in (("ies", "y"), ("es", ""), ("s", "")):
+                if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                    word = word[: -len(suffix)] + repl
+                    break
+            digest = hashlib.sha256(word.encode()).digest()
+            vector[int.from_bytes(digest[:4], "little") % 1536] += 1.0
+        norm = math.sqrt(sum(x * x for x in vector)) or 1.0
+        return [x / norm for x in vector]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        return [self._embed(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
 
 
 @pytest.fixture
@@ -92,4 +158,13 @@ def readonly_url() -> str:
     return url
 
 
-__all__ = ["TOKEN", "ErrorCode", "ExecutionError", "FakeExecutor", "FakeLLM", "make_pipeline"]
+__all__ = [
+    "TOKEN",
+    "ErrorCode",
+    "ExecutionError",
+    "FakeExecutor",
+    "FakeLLM",
+    "FakeRetriever",
+    "HashEmbedder",
+    "make_pipeline",
+]

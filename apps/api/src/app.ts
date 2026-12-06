@@ -14,6 +14,7 @@ import { analyticsRouter } from './modules/analytics/routes.js';
 import { AnalyticsService } from './modules/analytics/service.js';
 import type { UserRepository } from './modules/auth/repository.js';
 import { authRouter } from './modules/auth/routes.js';
+import { schemaRouter } from './modules/schema/routes.js';
 
 export interface AppDeps {
   config: Config;
@@ -61,6 +62,7 @@ export function createApp(deps: AppDeps): Express {
     requireAuth(config.jwt.secret),
     analyticsRouter(new AnalyticsService(deps.queries, deps.databases, deps.ai), deps.queries, deps.databases),
   );
+  api.use('/schema', requireAuth(config.jwt.secret), schemaRouter(deps.ai, deps.databases));
   app.use('/api/v1', api);
 
   app.use(notFoundHandler);

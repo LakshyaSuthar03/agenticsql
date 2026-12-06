@@ -1,6 +1,6 @@
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ChatIcon, HistoryIcon, LogoMark, LogoutIcon } from './Icons';
+import { ChatIcon, HistoryIcon, LogoMark, LogoutIcon, SchemaIcon } from './Icons';
 
 const navClass = ({ isActive }: { isActive: boolean }) =>
   `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
@@ -22,6 +22,9 @@ export function AppLayout() {
           </NavLink>
           <NavLink to="/history" className={navClass}>
             <HistoryIcon /> History
+          </NavLink>
+          <NavLink to="/schema" className={navClass}>
+            <SchemaIcon /> Schema
           </NavLink>
         </nav>
         <div className="mt-auto border-t border-slate-800 pt-3">

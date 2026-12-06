@@ -89,6 +89,7 @@ function emptyOutcome(totalTimeMs: number): Omit<QueryOutcome, 'status'> {
     promptVersion: null,
     model: null,
     tokenUsage: null,
+    schemaContext: null,
   };
 }
 
@@ -115,5 +116,14 @@ function fromAi(r: AiQueryResponse, totalTimeMs: number): QueryOutcome {
       outputTokens: r.token_usage.output_tokens,
       totalTokens: r.token_usage.total_tokens,
     },
+    schemaContext: r.schema_context
+      ? {
+          schemaVersionId: r.schema_context.schema_version_id,
+          schemaVersion: r.schema_context.schema_version,
+          tables: r.schema_context.tables,
+          glossaryTerms: r.schema_context.glossary_terms,
+          relationships: r.schema_context.relationships,
+        }
+      : null,
   };
 }
