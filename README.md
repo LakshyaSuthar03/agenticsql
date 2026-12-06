@@ -181,3 +181,4 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.
 # agenticsql
 # agenticsql
+# agenticsql
