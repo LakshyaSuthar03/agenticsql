@@ -179,3 +179,4 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 - **Retrieval missed a table after a schema change.** Schema changes are picked up automatically about 2 s after they commit. Check the `ai-service` logs for `schema_watch.change_detected`. If the watcher is disabled (`SCHEMA_WATCH_ENABLED=false`), or you changed only the glossary file, open **Schema** and click **Sync**. The AI service also runs this check on every restart.
 - **Schema page warns that the glossary refers to unknown tables.** A table was renamed or dropped. Update `Tables:` and the definition text in `knowledge/<db>/business_glossary.md`, then restart the AI service or click **Sync**.
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.
+# agenticsql
