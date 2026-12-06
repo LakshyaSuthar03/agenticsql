@@ -1,0 +1,25 @@
+{
+  "name": "querypilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QueryPilot - AI-powered text-to-SQL analytics agent",
+  "workspaces": [
+    "apps/api",
+    "apps/web",
+    "db"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:migrate": "npm run migrate -w db",
+    "db:seed": "npm run seed -w db",
+    "test:ai": "cd apps/ai-service && uv run pytest",
+    "lint:ai": "cd apps/ai-service && uv run ruff check . && uv run ruff format --check . && uv run mypy app",
+    "e2e": "python3 -I scripts/e2e_smoke.py",
+    "e2e:mock": "python3 -I scripts/e2e_smoke.py --mock"
+  }
+}
