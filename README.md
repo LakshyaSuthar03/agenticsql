@@ -180,3 +180,4 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 - **Schema page warns that the glossary refers to unknown tables.** A table was renamed or dropped. Update `Tables:` and the definition text in `knowledge/<db>/business_glossary.md`, then restart the AI service or click **Sync**.
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.
 # agenticsql
+# agenticsql
