@@ -19,6 +19,7 @@ const toVersion = (v: AiSchemaVersion) => ({
   documentCount: v.document_count,
   createdAt: v.created_at,
   activatedAt: v.activated_at,
+  syncTrigger: v.sync_trigger,
 });
 
 const unavailable = (error: unknown) => {
@@ -70,6 +71,7 @@ export function schemaRouter(ai: AiClient, databases: DatabaseRepository): Route
       })),
       relationships: info.relationships,
       glossaryTerms: info.glossary_terms,
+      glossaryWarnings: info.glossary_warnings,
       versions: info.versions.map(toVersion),
     });
   });

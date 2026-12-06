@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
@@ -12,6 +12,8 @@ from psycopg_pool import ConnectionPool
 
 from app.schema.documents import SchemaDocument
 from app.schema.models import SchemaMetadata
+
+SyncTrigger = Literal["manual", "lazy", "ddl_event", "reconcile", "model_change"]
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class SchemaVersion:
     metadata: SchemaMetadata
     created_at: datetime
     activated_at: datetime | None
+    sync_trigger: str
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ def _vector_literal(vector: Sequence[float]) -> str:
 
 _VERSION_COLUMNS = (
     "id, version, fingerprint, status, embedding_model, document_count, metadata, "
-    "created_at, activated_at"
+    "created_at, activated_at, sync_trigger"
 )
 
 
@@ -58,6 +61,7 @@ def _to_version(row: tuple[Any, ...]) -> SchemaVersion:
         metadata=SchemaMetadata.model_validate(row[6]),
         created_at=row[7],
         activated_at=row[8],
+        sync_trigger=row[9],
     )
 
 
@@ -100,6 +104,16 @@ class SchemaStore:
             ).fetchall()
         return [_to_version(r) for r in rows]
 
+    def tenants_with_index(self, database_id: str) -> list[UUID]:
+        """Tenants that have an active index for this database (those to keep fresh)."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT tenant_id FROM rag.schema_versions "
+                "WHERE database_id = %s AND status = 'active' ORDER BY tenant_id",
+                [database_id],
+            ).fetchall()
+        return [r[0] for r in rows]
+
     @staticmethod
     def lock(conn: psycopg.Connection[Any], tenant_id: UUID, database_id: str) -> None:
         """Serialize syncs per (tenant, database) for the rest of the transaction."""
@@ -119,6 +133,7 @@ class SchemaStore:
         metadata: SchemaMetadata,
         documents: list[SchemaDocument],
         vectors: list[list[float]],
+        sync_trigger: SyncTrigger,
     ) -> SchemaVersion:
         """Insert a new version with its documents and make it the active one.
 
@@ -139,7 +154,8 @@ class SchemaStore:
         row = conn.execute(
             "INSERT INTO rag.schema_versions (tenant_id, database_id, version, fingerprint, "  # noqa: S608 (constant)
             "status, embedding_model, embedding_dimensions, metadata, document_count, "
-            "activated_at) VALUES (%s, %s, %s, %s, 'active', %s, %s, %s, %s, now()) "
+            "activated_at, sync_trigger) "
+            "VALUES (%s, %s, %s, %s, 'active', %s, %s, %s, %s, now(), %s) "
             f"RETURNING {_VERSION_COLUMNS}",
             [
                 tenant_id,
@@ -150,6 +166,7 @@ class SchemaStore:
                 dimensions,
                 Jsonb(metadata.model_dump(mode="json")),
                 len(documents),
+                sync_trigger,
             ],
         ).fetchone()
         assert row is not None

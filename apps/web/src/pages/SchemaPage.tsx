@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import type { SchemaColumn, SchemaInfo, SchemaSyncResult } from '../api/types';
 import { DatabaseSelect } from '../components/DatabaseSelect';
-import { CheckIcon, RefreshIcon } from '../components/Icons';
+import { AlertIcon, CheckIcon, RefreshIcon } from '../components/Icons';
 import { Spinner } from '../components/Spinner';
 import { formatDuration, plural } from '../lib/format';
 import { useDatabases } from '../lib/useDatabases';
@@ -77,11 +77,12 @@ export function SchemaPage() {
 
           <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5">
             {schema ? (
-              <dl className="grid grid-cols-2 gap-x-8 gap-y-1 text-sm sm:grid-cols-4">
+              <dl className="grid grid-cols-2 gap-x-8 gap-y-1 text-sm sm:grid-cols-5">
                 <Stat label="Active version" value={`v${schema.active.version}`} />
                 <Stat label="Documents" value={schema.active.documentCount.toLocaleString()} />
                 <Stat label="Embedding model" value={schema.active.embeddingModel} mono />
                 <Stat label="Indexed" value={new Date(schema.active.activatedAt ?? schema.active.createdAt).toLocaleString()} />
+                <Stat label="Built by" value={TRIGGER_LABELS[schema.active.syncTrigger] ?? schema.active.syncTrigger} />
               </dl>
             ) : (
               <p className="text-sm text-slate-600">
@@ -111,6 +112,21 @@ export function SchemaPage() {
               )}
             </div>
           </section>
+
+          {schema && schema.glossaryWarnings.length > 0 && (
+            <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+              <AlertIcon className="mt-0.5 shrink-0 text-amber-600" />
+              <div>
+                <p className="font-medium">The business glossary refers to tables that no longer exist</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {schema.glossaryWarnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-amber-800">Update the glossary file (e.g. after a rename), then sync.</p>
+              </div>
+            </div>
+          )}
 
           {schema && (
             <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
@@ -150,10 +166,15 @@ export function SchemaPage() {
                 <SideCard title="Versions">
                   <ul className="space-y-2 text-xs">
                     {schema.versions.map((v) => (
-                      <li key={v.versionId} className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-800">v{v.version}</span>
-                        <span className="font-mono text-slate-400" title={v.fingerprint}>{v.fingerprint.slice(0, 8)}</span>
-                        <span className={v.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}>{v.status}</span>
+                      <li key={v.versionId} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800">v{v.version}</span>
+                          <span className="font-mono text-slate-400" title={v.fingerprint}>{v.fingerprint.slice(0, 8)}</span>
+                          <span className={v.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}>{v.status}</span>
+                        </div>
+                        <p className="text-slate-500">
+                          {TRIGGER_LABELS[v.syncTrigger] ?? v.syncTrigger} · {new Date(v.createdAt).toLocaleString()}
+                        </p>
                       </li>
                     ))}
                   </ul>
@@ -166,6 +187,14 @@ export function SchemaPage() {
     </div>
   );
 }
+
+const TRIGGER_LABELS: Record<string, string> = {
+  manual: 'manual sync',
+  lazy: 'first question',
+  ddl_event: 'auto: schema change',
+  reconcile: 'auto: startup check',
+  model_change: 'embedding model changed',
+};
 
 function Stat({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (

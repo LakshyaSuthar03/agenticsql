@@ -159,6 +159,7 @@ export const schemaVersion = {
   document_count: 30,
   created_at: '2026-12-06T10:00:00Z',
   activated_at: '2026-12-06T10:00:00Z',
+  sync_trigger: 'ddl_event',
 };
 
 export const schemaInfo: AiSchemaInfo = {
@@ -182,6 +183,7 @@ export const schemaInfo: AiSchemaInfo = {
   ],
   relationships: ['orders.customer_id -> customers.id'],
   glossary_terms: ['Revenue'],
+  glossary_warnings: ["Glossary term 'Revenue' declares unknown table(s): sales"],
   versions: [schemaVersion],
 };
 

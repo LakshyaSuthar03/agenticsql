@@ -72,6 +72,8 @@ def test_parse_glossary_splits_terms_and_finds_tables() -> None:
     assert [t.term for t in terms] == ["Revenue", "AOV"]
     # Declared, visible tables only; prose mentions (payments) are not inferred.
     assert terms[0].tables == ["orders", "order_items"]
+    # Unknown declared tables are reported (e.g. after a rename) instead of vanishing.
+    assert terms[0].missing_tables == ["secret_table"]
     assert "Tables:" not in terms[0].definition
     assert terms[1].tables == []
 

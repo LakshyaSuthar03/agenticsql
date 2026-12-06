@@ -76,6 +76,7 @@ export interface SchemaVersion {
   documentCount: number;
   createdAt: string;
   activatedAt: string | null;
+  syncTrigger: 'manual' | 'lazy' | 'ddl_event' | 'reconcile' | 'model_change' | string;
 }
 
 export interface SchemaColumn {
@@ -94,6 +95,7 @@ export interface SchemaInfo {
   tables: { name: string; description: string | null; columns: SchemaColumn[] }[];
   relationships: string[];
   glossaryTerms: string[];
+  glossaryWarnings: string[];
   versions: SchemaVersion[];
 }
 

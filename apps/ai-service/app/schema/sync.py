@@ -14,7 +14,7 @@ from app.schema.embeddings import Embedder
 from app.schema.extractor import extract_schema
 from app.schema.glossary import load_glossary
 from app.schema.models import SchemaMetadata
-from app.schema.store import SchemaStore, SchemaVersion
+from app.schema.store import SchemaStore, SchemaVersion, SyncTrigger
 
 log = structlog.get_logger(__name__)
 
@@ -44,9 +44,25 @@ class SchemaSyncService:
         with self._executor.connection(database_id) as conn:
             tables, foreign_keys = extract_schema(conn)
         glossary = load_glossary(self._knowledge_dir, database_id, {t.name for t in tables})
+        for term in glossary:
+            if term.missing_tables:
+                # Usually a renamed/dropped table: the glossary file needs updating.
+                log.warning(
+                    "glossary.unknown_tables",
+                    database_id=database_id,
+                    term=term.term,
+                    tables=term.missing_tables,
+                )
         return SchemaMetadata(tables=tables, foreign_keys=foreign_keys, glossary=glossary)
 
-    def sync(self, tenant_id: UUID, database_id: str, *, force: bool = False) -> SyncResult:
+    def sync(
+        self,
+        tenant_id: UUID,
+        database_id: str,
+        *,
+        force: bool = False,
+        trigger: SyncTrigger = "manual",
+    ) -> SyncResult:
         started = time.perf_counter()
         metadata = self.extract(database_id)
         fp = fingerprint(metadata, self._embedder.model_name, self._embedder.dimensions)
@@ -69,11 +85,13 @@ class SchemaSyncService:
                 metadata=metadata,
                 documents=documents,
                 vectors=vectors,
+                sync_trigger=trigger,
             )
         log.info(
             "schema.synced",
             database_id=database_id,
             version=version.version,
+            trigger=trigger,
             documents=len(documents),
             tables=len(metadata.tables),
             duration_ms=_elapsed(started),
@@ -87,8 +105,9 @@ class SchemaSyncService:
         active = self._store.get_active(tenant_id, database_id)
         if active is not None and active.embedding_model == self._embedder.model_name:
             return active
-        log.info("schema.lazy_sync", database_id=database_id, had_version=active is not None)
-        return self.sync(tenant_id, database_id).version
+        trigger: SyncTrigger = "lazy" if active is None else "model_change"
+        log.info("schema.lazy_sync", database_id=database_id, trigger=trigger)
+        return self.sync(tenant_id, database_id, trigger=trigger).version
 
 
 def _elapsed(started: float) -> int:

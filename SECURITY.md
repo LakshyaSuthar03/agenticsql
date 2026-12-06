@@ -1,4 +1,4 @@
-# Security (v0.2.1)
+# Security (v0.2.2)
 
 QueryPilot runs SQL written by an LLM, so it treats that SQL as untrusted input. This document lists the controls in place in v0.2.0 and the gaps that later releases will close.
 
@@ -24,6 +24,11 @@ The database is the security boundary. A string check is not.
 - **Separate role.** `qp_ai` can read and write `querypilot_app.rag` only. It has `USAGE` on `public` to resolve the `vector` type, but no privileges on `users`, `queries` or any other app table (verified: `permission denied for table users`).
 - **Tenant filters everywhere.** `tenant_id` and `database_id` come from the verified JWT via the API. They are columns on every vector row, and every search and version lookup filters on them. Integration tests check that a different tenant id returns nothing.
 - **Approved definitions only.** Business definitions come from a version-controlled glossary file, and descriptions come from `COMMENT ON` statements in a migration. The LLM never writes either.
+- **Schema-change notifications.**
+  - The event-trigger functions live in a `qp_internal` schema with no `PUBLIC` access.
+  - The notification payload contains only command tags and object names (no data), and is truncated.
+  - The functions trap their own errors, so they cannot block or fail a migration.
+  - The watcher listens as `qp_readonly`.
 - **Provisioning credentials.** Only the one-off `migrate` job receives the Postgres superuser URL, to create roles and the pgvector extension. Long-running services never get it.
 - **Data sent to the embedding provider:** schema documents at sync time, and the question text at query time. With `EMBEDDING_PROVIDER=local`, embedding happens inside the AI container and nothing is sent out. Only the one-time model download goes to HuggingFace. The chat provider still receives the question and the retrieved schema context.
 

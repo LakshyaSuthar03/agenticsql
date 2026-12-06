@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-06
+
+The schema index now updates itself when the database schema changes.
+
+### Added
+- **Postgres event triggers on the analytics database** (`ddl_command_end` and `sql_drop`, installed by provisioning). They `NOTIFY qp_schema_changed` for DDL on `public` (create, alter, rename, drop, comment) and for `GRANT`/`REVOKE`. Rolled-back DDL sends nothing.
+- **Schema watcher in the AI service:**
+  - `LISTEN`s per database and debounces bursts (2 s), then re-syncs every tenant with an index.
+  - Reconciles on start and reconnect to catch missed notifications and glossary changes.
+  - Configurable with `SCHEMA_WATCH_ENABLED` and `SCHEMA_WATCH_DEBOUNCE_MS`.
+- **`sync_trigger` on every schema version** (`manual`, `lazy`, `ddl_event`, `reconcile`, `model_change`), shown in the Schema page history and the API.
+- **Glossary warnings:** terms whose `Tables:` name a table that no longer exists are logged and shown on the Schema page.
+- **Integration tests with real Postgres:** a multi-statement migration produces one sync and indexes the new table; `DROP` removes it; rolled-back DDL and `CREATE INDEX` create no version.
+
 ## [0.2.1] - 2026-12-06
 
 Fixes schema retrieval for chat providers that have no embeddings API (found

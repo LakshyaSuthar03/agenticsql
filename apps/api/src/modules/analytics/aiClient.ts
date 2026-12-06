@@ -51,6 +51,7 @@ const versionSchema = z.object({
   document_count: z.number().int(),
   created_at: z.string(),
   activated_at: z.string().nullable(),
+  sync_trigger: z.string().default('manual'),
 });
 
 export const aiSyncResponseSchema = z.object({
@@ -75,6 +76,7 @@ export const aiSchemaInfoSchema = z.object({
   tables: z.array(z.object({ name: z.string(), description: z.string().nullable(), columns: z.array(columnSchema) })),
   relationships: z.array(z.string()),
   glossary_terms: z.array(z.string()),
+  glossary_warnings: z.array(z.string()).default([]),
   versions: z.array(versionSchema),
 });
 

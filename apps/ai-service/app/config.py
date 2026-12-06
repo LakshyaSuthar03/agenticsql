@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     embedding_cache_dir: Path | None = None
     # Schema index (pgvector) in the app database, role qp_ai.
     rag_database_url: SecretStr
+    # Re-sync automatically when the analytics schema changes (event triggers +
+    # LISTEN/NOTIFY), debounced so a multi-statement migration syncs once.
+    schema_watch_enabled: bool = True
+    schema_watch_debounce_ms: int = Field(default=2000, ge=0, le=60_000)
     retrieval_top_tables: int = Field(default=3, ge=1, le=20)
     retrieval_max_tables: int = Field(default=8, ge=1, le=50)
     retrieval_glossary_terms: int = Field(default=3, ge=0, le=20)

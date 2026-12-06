@@ -20,15 +20,21 @@ def parse_glossary(markdown: str, known_tables: set[str]) -> list[GlossaryTerm]:
     # split() yields [preamble, heading1, body1, heading2, body2, ...]
     for heading, body in zip(parts[1::2], parts[2::2], strict=True):
         tables: list[str] = []
+        missing: list[str] = []
         match = _TABLES_LINE.search(body)
         if match:
-            declared = [t.strip() for t in match.group(1).split(",")]
+            declared = [t.strip() for t in match.group(1).split(",") if t.strip()]
             tables = [t for t in declared if t in known_tables]
+            missing = [t for t in declared if t not in known_tables]
             body = body[: match.start()] + body[match.end() :]
         definition = body.strip()
         if not definition:
             continue
-        terms.append(GlossaryTerm(term=heading.strip(), definition=definition, tables=tables))
+        terms.append(
+            GlossaryTerm(
+                term=heading.strip(), definition=definition, tables=tables, missing_tables=missing
+            )
+        )
     return terms
 
 

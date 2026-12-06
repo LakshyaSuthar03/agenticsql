@@ -2,7 +2,7 @@
 
 **AI-powered text-to-SQL analytics agent.** Ask a question about a PostgreSQL database in plain English. QueryPilot finds the relevant part of the schema, generates SQL with an LLM, and runs it with a read-only database role. It then shows the results as a table and a chart, with a short explanation.
 
-> Current release: **v0.2.1 — Schema-aware RAG** (with local embeddings for providers such as Groq). See [CHANGELOG.md](CHANGELOG.md). SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
+> Current release: **v0.2.2 — Schema-aware RAG** (local embeddings for providers such as Groq, automatic re-indexing on schema changes). See [CHANGELOG.md](CHANGELOG.md). SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
 
 ```
 React (Vite, Tailwind, Recharts) ──▶ Node/Express API ──▶ FastAPI AI service ──▶ OpenAI
@@ -18,7 +18,10 @@ React (Vite, Tailwind, Recharts) ──▶ Node/Express API ──▶ FastAPI AI
   - Schema metadata (tables, columns, types, keys, CHECK values, comments) and the approved business glossary are extracted and embedded into **pgvector**.
   - Each question retrieves only the relevant tables. It also gets the tables its business definitions require and the foreign-key bridge tables needed to join them.
   - The retrieved context is shown on every result and stored with the query.
-- **Versioned schema index:** a sync re-indexes only when the metadata fingerprint changes. The first question builds the index automatically, and the **Schema** page lets you inspect and re-sync it.
+- **Versioned schema index that stays up to date by itself:**
+  - Postgres event triggers notify the AI service when the analytics schema changes (`CREATE`, `ALTER`, `RENAME`, `DROP`, `COMMENT`, `GRANT`). It then re-syncs, about 2 s after the migration commits.
+  - A sync only re-embeds when the metadata fingerprint actually changed.
+  - The first question builds the index. The **Schema** page shows each version and what triggered it, and has a manual Sync button.
 - Ask a question in a chat-style dashboard and get back:
   - the generated SQL
   - a results table
@@ -173,5 +176,6 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 - **You changed a DB password in `.env`.** Run `docker compose up -d --build --wait`. Provisioning re-applies role passwords on every start.
 - **Queries fail with `SCHEMA_RETRIEVAL_FAILED`.** The embedding call or the index store failed; check the `ai-service` logs. If your chat provider has no embeddings API (Groq, for example), set `EMBEDDING_PROVIDER=local`.
 - **Queries fail with `LLM_RATE_LIMITED`.** Your LLM plan's per-minute limit was reached. Wait a minute and retry.
-- **Retrieval missed a table after a schema change.** The index updates only on sync. Open **Schema** and click **Sync**, or call `POST /api/v1/schema/sync`.
+- **Retrieval missed a table after a schema change.** Schema changes are picked up automatically about 2 s after they commit. Check the `ai-service` logs for `schema_watch.change_detected`. If the watcher is disabled (`SCHEMA_WATCH_ENABLED=false`), or you changed only the glossary file, open **Schema** and click **Sync**. The AI service also runs this check on every restart.
+- **Schema page warns that the glossary refers to unknown tables.** A table was renamed or dropped. Update `Tables:` and the definition text in `knowledge/<db>/business_glossary.md`, then restart the AI service or click **Sync**.
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.

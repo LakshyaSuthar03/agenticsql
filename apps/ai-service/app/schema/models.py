@@ -39,6 +39,8 @@ class GlossaryTerm(BaseModel):
     definition: str
     # Tables the definition requires (declared in the glossary, not inferred).
     tables: list[str] = Field(default_factory=list)
+    # Declared tables that do not exist or are not visible (renamed/dropped?).
+    missing_tables: list[str] = Field(default_factory=list)
 
 
 class SchemaMetadata(BaseModel):

@@ -1,4 +1,4 @@
-# Architecture (v0.2.1)
+# Architecture (v0.2.2)
 
 ## Components
 
@@ -67,7 +67,19 @@ Failures after the query row exists are recorded on the query and returned as `2
 
 Transport-level problems use the error envelope with a proper HTTP status.
 
-## Schema sync: `POST /api/v1/schema/sync` (and lazily on first query)
+## When the index is re-synced
+
+| Trigger (`sync_trigger`) | How |
+|---|---|
+| `ddl_event` | **Automatic.** Event triggers in the analytics database (`qp_internal.notify_ddl` on `ddl_command_end`, `qp_internal.notify_drop` on `sql_drop`, installed by provisioning) send `NOTIFY qp_schema_changed` for DDL on `public` and for `GRANT`/`REVOKE`. NOTIFY is transactional, so a rolled-back migration sends nothing. `app/schema/watcher.py` holds a `LISTEN` connection per database, as the read-only role. After a 2 s quiet period (`SCHEMA_WATCH_DEBOUNCE_MS`) it syncs every tenant with an index for that database. |
+| `reconcile` | **Automatic.** Whenever the watcher (re)connects (service start, database restart), because notifications sent while nobody listened are lost. This also picks up glossary-file changes shipped with a deployment. |
+| `lazy` | The first question for a database with no index |
+| `model_change` | A question arrives while the active index was built with a different embedding model |
+| `manual` | **Schema → Sync**, or `POST /api/v1/schema/sync` |
+
+Every path runs the same fingerprinted sync below. Harmless DDL such as `CREATE INDEX` costs only a catalog read and creates no version. The event-trigger functions catch their own errors (`RAISE WARNING`), so a notification problem can never block a migration.
+
+## Schema sync
 
 `app/schema/sync.py`:
 
@@ -76,7 +88,7 @@ Transport-level problems use the error envelope with a proper HTTP status.
    - Primary keys, foreign keys, single-column `CHECK (col IN (...))` value lists, and table and column comments from `pg_catalog`.
 
    `information_schema.table_constraints` and `referential_constraints` only show constraints on tables the role can *write*, so they are empty for a SELECT-only role. Only objects the role can SELECT are indexed. **No data rows are read.**
-2. **Load the approved glossary** from `knowledge/<database_id>/business_glossary.md`, one term per `## Heading`, with an optional `Tables:` line.
+2. **Load the approved glossary** from `knowledge/<database_id>/business_glossary.md`, one term per `## Heading`, with an optional `Tables:` line. Declared tables that no longer exist (renamed or dropped) are recorded as `missing_tables`, logged, and shown as a warning on the Schema page.
 3. **Fingerprint** a SHA-256 over the metadata, the glossary, the embedding model, the dimensions and the document template version.
 4. In one transaction, holding `pg_advisory_xact_lock(tenant:database)` so concurrent syncs serialize:
    - If the active version has the same fingerprint (and `force` is false), return `unchanged`. There is no embedding call.
@@ -129,7 +141,7 @@ Per-database document sets are tens of rows, so search is an exact scan over a b
 | Definitions declare required tables | The glossary mentions tables in order to exclude them ("never use `payments.amount`"), so inferring tables from the prose would be wrong. An explicit list is curated with the definition. |
 | Foreign-key path expansion | Retrieval finds what the question is *about*; joins need the tables *in between*. Bridge tables are marked so users can tell them apart. |
 | Fingerprinted, versioned index with atomic publish | Sync is cheap when nothing changed, history is kept, and queries record the version they used, which is needed for evaluation and debugging |
-| Lazy build on first query; explicit sync for changes | A fresh deployment works without a manual step; re-indexing after schema changes is a deliberate action |
+| Lazy build on first query; DDL event triggers plus LISTEN/NOTIFY for changes | Push-based and immediate, with no polling. It's native Postgres, with no extra infrastructure, and transactional, so only committed changes count. Reconciliation on (re)connect covers missed notifications. |
 | Pluggable embedding provider: `openai` or `local` (fastembed, `BAAI/bge-small-en-v1.5`, 384 dimensions, CPU) | Some chat providers (e.g. Groq) have no embeddings API. A small local model needs no key, keeps schema text and questions inside the container for embedding, and is semantically much better than lexical matching. It is warmed up in a background thread at startup. |
 | Foreign-key reference expansion | Embedding scores for a small schema sit close together, so a fixed top-N can cut off the table that holds the labels. Following a strongly matched FK column to its target doesn't depend on the model and is easy to explain. |
 | Re-index when the embedding model changes | Vectors from different models are not comparable; this also makes switching from the mock to OpenAI safe |

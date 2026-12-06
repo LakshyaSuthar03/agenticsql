@@ -1,4 +1,4 @@
-# API (v0.2.1)
+# API (v0.2.2)
 
 The base path is `/api/v1`. In Docker the web container proxies it, so the browser calls `http://localhost:8080/api/v1/...` on the same origin. The API is also published directly on `127.0.0.1:4000`.
 
@@ -93,7 +93,8 @@ Returns the active schema index for a tenant database:
     "embeddingModel": "text-embedding-3-small",
     "documentCount": 31,
     "createdAt": "…",
-    "activatedAt": "…"
+    "activatedAt": "…",
+    "syncTrigger": "ddl_event"
   },
   "tables": [
     {
@@ -114,11 +115,12 @@ Returns the active schema index for a tenant database:
   ],
   "relationships": ["orders.customer_id -> customers.id"],
   "glossaryTerms": ["Completed order", "Revenue"],
+  "glossaryWarnings": [],
   "versions": [{ "version": 2, "status": "active" }, { "version": 1, "status": "superseded" }]
 }
 ```
 
-Each entry in `versions` has the same shape as `active`. If no index exists yet, the endpoint returns 404 `SCHEMA_NOT_INDEXED`; the first question builds the index automatically.
+Each entry in `versions` has the same shape as `active`. `syncTrigger` says why the version was built: `manual`, `lazy` (first question), `ddl_event` (automatic, after a schema change), `reconcile` (automatic check on AI-service start or reconnect) or `model_change`. `glossaryWarnings` lists glossary terms that declare tables which no longer exist. If no index exists yet, the endpoint returns 404 `SCHEMA_NOT_INDEXED`; the first question builds the index automatically.
 
 ### `POST /schema/sync` (auth)
 ```json

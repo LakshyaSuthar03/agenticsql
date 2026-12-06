@@ -88,7 +88,64 @@ await withClient('demo_ecommerce', async (c) => {
   );
   // Migration bookkeeping lives outside public so qp_readonly cannot see it.
   await c.query('CREATE SCHEMA IF NOT EXISTS migrations AUTHORIZATION qp_demo_owner');
+  await installSchemaChangeTriggers(c);
 });
+
+// Event triggers that NOTIFY the AI service when the analytics schema changes, so
+// the schema index is re-synced automatically. NOTIFY is transactional: listeners
+// get it only when the DDL commits (a rolled-back migration sends nothing), and a
+// multi-statement migration arrives as one burst. Event triggers require superuser.
+async function installSchemaChangeTriggers(c: pg.Client): Promise<void> {
+  await c.query('CREATE SCHEMA IF NOT EXISTS qp_internal');
+  await c.query('REVOKE ALL ON SCHEMA qp_internal FROM PUBLIC');
+  // CREATE/ALTER/RENAME/COMMENT/CREATE INDEX report schema "public"; GRANT/REVOKE
+  // report no schema (they change what qp_readonly can see, so they count too).
+  await c.query(`
+    CREATE OR REPLACE FUNCTION qp_internal.notify_ddl() RETURNS event_trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      r record;
+      changes text[] := '{}';
+    BEGIN
+      FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+        IF r.schema_name = 'public' OR r.command_tag IN ('GRANT', 'REVOKE') THEN
+          changes := changes || (r.command_tag || ' ' || coalesce(r.object_identity, r.object_type));
+        END IF;
+      END LOOP;
+      IF cardinality(changes) > 0 THEN
+        PERFORM pg_notify('qp_schema_changed', left(array_to_string(changes, '; '), 7000));
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      -- Never block a migration because the notification failed.
+      RAISE WARNING 'qp_internal.notify_ddl: %', SQLERRM;
+    END $$`);
+  // DROP TABLE/COLUMN only shows up in the sql_drop event.
+  await c.query(`
+    CREATE OR REPLACE FUNCTION qp_internal.notify_drop() RETURNS event_trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      r record;
+      changes text[] := '{}';
+    BEGIN
+      FOR r IN SELECT * FROM pg_event_trigger_dropped_objects() LOOP
+        IF r.schema_name = 'public' AND r.original THEN
+          changes := changes || ('DROP ' || r.object_identity);
+        END IF;
+      END LOOP;
+      IF cardinality(changes) > 0 THEN
+        PERFORM pg_notify('qp_schema_changed', left(array_to_string(changes, '; '), 7000));
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'qp_internal.notify_drop: %', SQLERRM;
+    END $$`);
+  for (const [name, event, fn] of [
+    ['qp_schema_change_ddl', 'ddl_command_end', 'qp_internal.notify_ddl'],
+    ['qp_schema_change_drop', 'sql_drop', 'qp_internal.notify_drop'],
+  ] as const) {
+    const exists = await c.query('SELECT 1 FROM pg_event_trigger WHERE evtname = $1', [name]);
+    if (!exists.rowCount) await c.query(`CREATE EVENT TRIGGER ${name} ON ${event} EXECUTE FUNCTION ${fn}()`);
+  }
+}
 
 await withClient('querypilot_app', async (c) => {
   await c.query('ALTER SCHEMA public OWNER TO qp_app');

@@ -8,8 +8,9 @@ used only to create and remove a throwaway tenant and database registration).
 import os
 import shutil
 import threading
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from app.executor import ReadOnlyExecutor
 from app.schema.retriever import SchemaRetriever
 from app.schema.store import SchemaStore
 from app.schema.sync import SchemaSyncService
+from app.schema.watcher import SchemaChangeWatcher
 from tests.conftest import HashEmbedder
 
 
@@ -217,3 +219,110 @@ def test_switching_to_a_smaller_model_reindexes_and_searches(env: Env) -> None:
         limit=3,
     )
     assert hits and hits[0].table_name == "payments"
+
+
+@pytest.fixture
+def owner_url() -> str:
+    url = os.environ.get("TEST_DEMO_OWNER_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DEMO_OWNER_DATABASE_URL not set (needed to run DDL)")
+    return url
+
+
+def _wait_for(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_sync_records_its_trigger(env: Env) -> None:
+    assert env.sync.ensure_active(env.tenant_id, env.database_id).sync_trigger == "lazy"
+    forced = env.sync.sync(env.tenant_id, env.database_id, force=True, trigger="ddl_event")
+    assert forced.version.sync_trigger == "ddl_event"
+    assert env.store.tenants_with_index(env.database_id) == [env.tenant_id]
+
+
+def test_ddl_triggers_automatic_resync(env: Env, owner_url: str, readonly_url: str) -> None:
+    """Real flow: DDL in Postgres -> event trigger -> NOTIFY -> watcher -> new version."""
+    env.sync.ensure_active(env.tenant_id, env.database_id)
+    calls: list[str] = []
+
+    class RecordingSync:
+        def sync(self, tenant_id: uuid.UUID, database_id: str, **kw: object) -> object:
+            result = env.sync.sync(tenant_id, database_id, **kw)  # type: ignore[arg-type]
+            calls.append(str(kw.get("trigger")))  # after the sync has finished
+            return result
+
+    watcher = SchemaChangeWatcher(
+        database_urls={env.database_id: readonly_url},
+        tenants_for=env.store.tenants_with_index,
+        sync=RecordingSync(),
+        debounce_s=0.5,
+        poll_s=0.1,
+    )
+    table = f"it_watch_{uuid.uuid4().hex[:8]}"
+    watcher.start()
+    try:
+        assert watcher.listening[env.database_id].wait(10)
+        assert _wait_for(lambda: calls == ["reconcile"])  # catch-up on connect
+
+        # A rolled-back migration sends nothing.
+        with psycopg.connect(owner_url) as conn:
+            conn.execute(f"CREATE TABLE public.{table} (id int)")
+            conn.rollback()
+        time.sleep(1.5)
+        assert calls == ["reconcile"]
+
+        # A multi-statement migration: one debounced sync, and the table is indexed.
+        with psycopg.connect(owner_url) as conn:
+            conn.execute(f"CREATE TABLE public.{table} (id int PRIMARY KEY)")
+            conn.execute(f"ALTER TABLE public.{table} ADD COLUMN discount_code text")
+            conn.execute(f"COMMENT ON TABLE public.{table} IS 'Watcher test table.'")
+            conn.commit()
+        assert _wait_for(lambda: calls == ["reconcile", "ddl_event"])
+        active = env.store.get_active(env.tenant_id, env.database_id)
+        assert active is not None and active.sync_trigger == "ddl_event"
+        added = active.metadata.table(table)
+        assert added is not None and added.description == "Watcher test table."
+        assert [c.name for c in added.columns] == ["id", "discount_code"]
+
+        # DROP is reported too, and the table leaves the index.
+        with psycopg.connect(owner_url, autocommit=True) as conn:
+            conn.execute(f"DROP TABLE public.{table}")
+        assert _wait_for(lambda: len(calls) == 3)
+        active = env.store.get_active(env.tenant_id, env.database_id)
+        assert active is not None and active.metadata.table(table) is None
+    finally:
+        watcher.stop()
+        with psycopg.connect(owner_url, autocommit=True) as conn:
+            conn.execute(f"DROP TABLE IF EXISTS public.{table}")
+
+
+def test_harmless_ddl_does_not_create_a_version(
+    env: Env, owner_url: str, readonly_url: str
+) -> None:
+    first = env.sync.ensure_active(env.tenant_id, env.database_id)
+    watcher = SchemaChangeWatcher(
+        database_urls={env.database_id: readonly_url},
+        tenants_for=env.store.tenants_with_index,
+        sync=env.sync,
+        debounce_s=0.3,
+        poll_s=0.1,
+    )
+    index = f"it_idx_{uuid.uuid4().hex[:8]}"
+    watcher.start()
+    try:
+        assert watcher.listening[env.database_id].wait(10)
+        with psycopg.connect(owner_url, autocommit=True) as conn:
+            conn.execute(f"CREATE INDEX {index} ON public.orders (status, order_date)")
+            conn.execute(f"DROP INDEX public.{index}")
+        time.sleep(2)
+        active = env.store.get_active(env.tenant_id, env.database_id)
+        assert active is not None and active.version == first.version  # fingerprint unchanged
+    finally:
+        watcher.stop()
+        with psycopg.connect(owner_url, autocommit=True) as conn:
+            conn.execute(f"DROP INDEX IF EXISTS public.{index}")

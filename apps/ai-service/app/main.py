@@ -36,6 +36,7 @@ from app.schema.embeddings import (
 from app.schema.retriever import SchemaRetriever
 from app.schema.store import SchemaStore, SchemaVersion
 from app.schema.sync import SchemaSyncService
+from app.schema.watcher import SchemaChangeWatcher
 
 log = structlog.get_logger(__name__)
 
@@ -47,6 +48,7 @@ class Services:
     store: SchemaStore | None
     sync: SchemaSyncService | None
     embedder: Embedder | None = None
+    watcher: SchemaChangeWatcher | None = None
 
 
 def build_embedder(settings: Settings) -> Embedder | None:
@@ -119,7 +121,22 @@ def build_services(settings: Settings) -> Services:
         model_name=settings.openai_model,
         prompt_version=settings.prompt_version,
     )
-    return Services(pipeline=pipeline, executor=executor, store=store, sync=sync, embedder=embedder)
+    watcher: SchemaChangeWatcher | None = None
+    if sync is not None and settings.schema_watch_enabled:
+        watcher = SchemaChangeWatcher(
+            database_urls={k: v.get_secret_value() for k, v in settings.database_urls.items()},
+            tenants_for=store.tenants_with_index,
+            sync=sync,
+            debounce_s=settings.schema_watch_debounce_ms / 1000,
+        )
+    return Services(
+        pipeline=pipeline,
+        executor=executor,
+        store=store,
+        sync=sync,
+        embedder=embedder,
+        watcher=watcher,
+    )
 
 
 def _warm_up(embedder: LocalEmbedder) -> None:
@@ -140,6 +157,7 @@ def version_out(v: SchemaVersion) -> SchemaVersionOut:
         document_count=v.document_count,
         created_at=v.created_at,
         activated_at=v.activated_at,
+        sync_trigger=v.sync_trigger,
     )
 
 
@@ -157,14 +175,18 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             # Download/load the model in the background so the first question
             # does not pay for it; requests wait on the same lock if it is early.
             threading.Thread(target=_warm_up, args=(svc.embedder,), daemon=True).start()
+        if svc.watcher:
+            svc.watcher.start()
         yield
+        if svc.watcher:
+            svc.watcher.stop()
         if svc.store:
             svc.store.close()
         svc.executor.close()
 
     app = FastAPI(
         title="QueryPilot AI Service",
-        version="0.2.1",
+        version="0.2.2",
         lifespan=lifespan,
         # Internal service: no public docs UI.
         docs_url=None,
@@ -260,6 +282,11 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             tables=active.metadata.tables,
             relationships=[str(fk) for fk in active.metadata.foreign_keys],
             glossary_terms=[g.term for g in active.metadata.glossary],
+            glossary_warnings=[
+                f"Glossary term '{g.term}' declares unknown table(s): {', '.join(g.missing_tables)}"
+                for g in active.metadata.glossary
+                if g.missing_tables
+            ],
             versions=[version_out(v) for v in versions],
         )
 

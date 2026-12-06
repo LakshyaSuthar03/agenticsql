@@ -22,7 +22,13 @@ describe('schema', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({
       databaseId: 'demo-db',
-      active: { version: 2, status: 'active', embeddingModel: 'text-embedding-3-small', documentCount: 30 },
+      active: {
+        version: 2,
+        status: 'active',
+        embeddingModel: 'text-embedding-3-small',
+        documentCount: 30,
+        syncTrigger: 'ddl_event',
+      },
       tables: [
         {
           name: 'orders',
@@ -31,6 +37,7 @@ describe('schema', () => {
       ],
       relationships: ['orders.customer_id -> customers.id'],
       glossaryTerms: ['Revenue'],
+      glossaryWarnings: ["Glossary term 'Revenue' declares unknown table(s): sales"],
     });
     expect(ai.schemaCalls[0]).toMatchObject({ tenantId: DEMO_TENANT, databaseId: 'demo-db' });
   });

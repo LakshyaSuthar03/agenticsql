@@ -108,6 +108,7 @@ class SchemaVersionOut(BaseModel):
     document_count: int
     created_at: datetime
     activated_at: datetime | None
+    sync_trigger: str
 
 
 class SchemaSyncResponse(BaseModel):
@@ -122,6 +123,8 @@ class SchemaInfoResponse(BaseModel):
     tables: list[TableInfo]
     relationships: list[str]
     glossary_terms: list[str]
+    # e.g. a glossary term declaring a table that was renamed or dropped
+    glossary_warnings: list[str]
     versions: list[SchemaVersionOut]
 
 
