@@ -3,6 +3,7 @@ import type { SchemaContext } from '../api/types';
 const REASONS: Record<SchemaContext['tables'][number]['reason'], { label: string; title: string }> = {
   semantic: { label: 'match', title: 'Retrieved by semantic similarity to the question' },
   definition: { label: 'definition', title: 'Required by a retrieved business definition' },
+  reference: { label: 'referenced', title: 'Referenced by a matching foreign-key column (holds the labels)' },
   relationship: { label: 'join path', title: 'Added to join the other tables (foreign-key path)' },
 };
 

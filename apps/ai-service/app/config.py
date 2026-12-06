@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,7 +26,14 @@ class Settings(BaseSettings):
     prompts_dir: Path = REPO_ROOT / "prompts"
     knowledge_dir: Path = REPO_ROOT / "knowledge"
 
-    embedding_model: str = "text-embedding-3-small"
+    # "openai": OpenAI embeddings API (same key/base URL as chat unless overridden).
+    # "local": open-source model run in-process; for chat providers without an
+    # embeddings API (e.g. Groq) or keyless setups.
+    embedding_provider: Literal["openai", "local"] = "openai"
+    # Defaults per provider: text-embedding-3-small / BAAI/bge-small-en-v1.5.
+    embedding_model: str | None = None
+    # Where the local model is downloaded and cached.
+    embedding_cache_dir: Path | None = None
     # Schema index (pgvector) in the app database, role qp_ai.
     rag_database_url: SecretStr
     retrieval_top_tables: int = Field(default=3, ge=1, le=20)

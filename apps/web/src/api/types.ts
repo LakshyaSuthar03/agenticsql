@@ -24,7 +24,7 @@ export interface ChartSpec {
 export interface SchemaContext {
   schemaVersionId: string;
   schemaVersion: number;
-  tables: { name: string; reason: 'semantic' | 'definition' | 'relationship'; score: number | null }[];
+  tables: { name: string; reason: 'semantic' | 'definition' | 'reference' | 'relationship'; score: number | null }[];
   glossaryTerms: string[];
   relationships: string[];
 }

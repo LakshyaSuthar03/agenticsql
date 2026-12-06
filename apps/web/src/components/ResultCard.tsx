@@ -13,6 +13,7 @@ const ERROR_HINTS: Record<string, string> = {
   QUERY_TIMEOUT: 'Try narrowing the question, for example to a shorter time range.',
   LLM_NOT_CONFIGURED: 'Set OPENAI_API_KEY for the AI service and restart it.',
   AI_SERVICE_UNAVAILABLE: 'The AI service may be starting up. Try again in a moment.',
+  LLM_RATE_LIMITED: 'Free-tier LLM plans allow only a few requests per minute.',
   SCHEMA_RETRIEVAL_FAILED: 'The schema index could not be loaded. Try again, or re-sync it from the Schema page.',
 };
 

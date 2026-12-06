@@ -55,7 +55,7 @@ class Case:
 CASES = [
     Case("What is the total revenue and average order value?", chart="metric", rows=1),
     Case("Show monthly revenue for 2026", chart="line", rows=11),
-    Case("Show monthly revenue by category for 2026", chart="line"),
+    Case("Show monthly revenue by category for 2026", chart="line", tables=("categories", "products", "order_items", "orders")),
     Case("Top 5 products by revenue", chart="bar", rows=5, tables=("products", "order_items", "orders")),
     Case("Revenue by category", chart="bar", rows=8, tables=("categories", "products", "order_items", "orders")),
     Case("How many orders are in each status?", chart="bar", rows=6, tables=("orders",)),

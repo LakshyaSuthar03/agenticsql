@@ -143,6 +143,24 @@ def test_generation_failure() -> None:
     assert "boom" not in data["error"]["message"]
 
 
+def test_rate_limit_has_its_own_code() -> None:
+    data = post(client_for(FakeLLM(rate_limited=True))).json()
+    assert data["error"]["code"] == ErrorCode.LLM_RATE_LIMITED
+    assert "Wait a minute" in data["error"]["message"]
+
+
+def test_rate_limit_error_mapping() -> None:
+    import httpx
+    import openai
+
+    from app.llm import LLMRateLimitError, _call_error
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://x/v1/chat/completions"))
+    limited = openai.RateLimitError("slow down", response=response, body=None)
+    assert isinstance(_call_error("sql generation", limited), LLMRateLimitError)
+    assert not isinstance(_call_error("sql generation", ValueError()), LLMRateLimitError)
+
+
 def test_unanswerable_question() -> None:
     llm = FakeLLM(SqlGeneration(answerable=False, sql="", reason="No weather data."))
     executor = FakeExecutor()

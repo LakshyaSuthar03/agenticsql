@@ -3,7 +3,13 @@ from app.schema.documents import build_documents, fingerprint
 from app.schema.extractor import parse_allowed_values
 from app.schema.glossary import load_glossary, parse_glossary
 from app.schema.models import ColumnInfo, ForeignKey, GlossaryTerm, SchemaMetadata, TableInfo
-from app.schema.retriever import Reason, expand_tables, rank_tables, render_context
+from app.schema.retriever import (
+    Reason,
+    expand_tables,
+    rank_tables,
+    referenced_tables,
+    render_context,
+)
 from app.schema.store import SearchHit
 
 FKS = [
@@ -155,3 +161,13 @@ def test_render_context_includes_only_chosen_tables_and_their_relationships() ->
     schema, glossary, _ = render_context(metadata(), ["orders"], [])
     assert "status integer (one of: 'completed', 'cancelled')" in schema
     assert glossary == "(none)"
+
+
+def test_referenced_tables_follow_matched_foreign_keys() -> None:
+    hits = [
+        SearchHit("table", "orders", None, None, 0.63),
+        SearchHit("column", "products", "category_id", None, 0.60),
+        SearchHit("column", "products", "name", None, 0.59),  # not a foreign key
+        SearchHit("column", "missing", "x_id", None, 0.58),  # unknown table
+    ]
+    assert referenced_tables(hits, metadata()) == ["categories"]

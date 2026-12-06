@@ -1,4 +1,5 @@
 import hmac
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -25,7 +26,13 @@ from app.models import (
 )
 from app.pipeline import QueryPipeline
 from app.prompts import PromptRegistry
-from app.schema.embeddings import OpenAIEmbedder
+from app.schema.embeddings import (
+    LOCAL_DEFAULT_MODEL,
+    OPENAI_DEFAULT_MODEL,
+    Embedder,
+    LocalEmbedder,
+    OpenAIEmbedder,
+)
 from app.schema.retriever import SchemaRetriever
 from app.schema.store import SchemaStore, SchemaVersion
 from app.schema.sync import SchemaSyncService
@@ -39,6 +46,23 @@ class Services:
     executor: ReadOnlyExecutor
     store: SchemaStore | None
     sync: SchemaSyncService | None
+    embedder: Embedder | None = None
+
+
+def build_embedder(settings: Settings) -> Embedder | None:
+    if settings.embedding_provider == "local":
+        return LocalEmbedder(
+            model=settings.embedding_model or LOCAL_DEFAULT_MODEL,
+            cache_dir=settings.embedding_cache_dir,
+        )
+    if not settings.openai_api_key:
+        return None
+    return OpenAIEmbedder(
+        api_key=settings.openai_api_key.get_secret_value(),
+        model=settings.embedding_model or OPENAI_DEFAULT_MODEL,
+        timeout_s=settings.openai_timeout_s,
+        base_url=settings.openai_base_url,
+    )
 
 
 def build_services(settings: Settings) -> Services:
@@ -54,24 +78,22 @@ def build_services(settings: Settings) -> Services:
     prompts.get("result_explanation")
 
     llm: OpenAIClient | None = None
-    sync: SchemaSyncService | None = None
-    retriever: SchemaRetriever | None = None
     if settings.openai_api_key:
-        key = settings.openai_api_key.get_secret_value()
         llm = OpenAIClient(
-            api_key=key,
+            api_key=settings.openai_api_key.get_secret_value(),
             model=settings.openai_model,
             temperature=settings.openai_temperature,
             timeout_s=settings.openai_timeout_s,
             prompts=prompts,
             base_url=settings.openai_base_url,
         )
-        embedder = OpenAIEmbedder(
-            api_key=key,
-            model=settings.embedding_model,
-            timeout_s=settings.openai_timeout_s,
-            base_url=settings.openai_base_url,
-        )
+    else:
+        log.warning("llm.not_configured", hint="set OPENAI_API_KEY")
+
+    embedder = build_embedder(settings)
+    sync: SchemaSyncService | None = None
+    retriever: SchemaRetriever | None = None
+    if embedder is not None:
         sync = SchemaSyncService(
             executor=executor, store=store, embedder=embedder, knowledge_dir=settings.knowledge_dir
         )
@@ -84,7 +106,9 @@ def build_services(settings: Settings) -> Services:
             glossary_terms=settings.retrieval_glossary_terms,
         )
     else:
-        log.warning("llm.not_configured", hint="set OPENAI_API_KEY")
+        log.warning(
+            "embeddings.not_configured", hint="set OPENAI_API_KEY or EMBEDDING_PROVIDER=local"
+        )
 
     pipeline = QueryPipeline(
         llm=llm,
@@ -95,7 +119,15 @@ def build_services(settings: Settings) -> Services:
         model_name=settings.openai_model,
         prompt_version=settings.prompt_version,
     )
-    return Services(pipeline=pipeline, executor=executor, store=store, sync=sync)
+    return Services(pipeline=pipeline, executor=executor, store=store, sync=sync, embedder=embedder)
+
+
+def _warm_up(embedder: LocalEmbedder) -> None:
+    try:
+        embedder.warm_up()
+        log.info("embeddings.ready", model=embedder.model_name, dimensions=embedder.dimensions)
+    except Exception as exc:  # retried lazily on first use
+        log.error("embeddings.warm_up_failed", error=type(exc).__name__, detail=str(exc)[:200])
 
 
 def version_out(v: SchemaVersion) -> SchemaVersionOut:
@@ -121,6 +153,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         svc.executor.open()
         if svc.store:
             svc.store.open()
+        if isinstance(svc.embedder, LocalEmbedder):
+            # Download/load the model in the background so the first question
+            # does not pay for it; requests wait on the same lock if it is early.
+            threading.Thread(target=_warm_up, args=(svc.embedder,), daemon=True).start()
         yield
         if svc.store:
             svc.store.close()
@@ -128,7 +164,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     app = FastAPI(
         title="QueryPilot AI Service",
-        version="0.2.0",
+        version="0.2.1",
         lifespan=lifespan,
         # Internal service: no public docs UI.
         docs_url=None,
@@ -181,7 +217,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 status="failed",
                 error=QueryError(
                     code=ErrorCode.LLM_NOT_CONFIGURED,
-                    message="The embedding provider is not configured.",
+                    message="No embedding provider is configured "
+                    "(set OPENAI_API_KEY or EMBEDDING_PROVIDER=local).",
                 ),
             )
         if not svc.executor.has_database(body.database_id):

@@ -1,10 +1,11 @@
 [project]
 name = "querypilot-ai-service"
-version = "0.2.0"
+version = "0.2.1"
 description = "QueryPilot AI service: text-to-SQL generation, read-only execution and explanation"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi>=0.165.2",
+    "fastembed>=0.9.1",
     "langchain-core>=1.9.1",
     "langchain-openai>=1.8.7",
     "psycopg[binary,pool]>=3.3.9",

@@ -1,4 +1,4 @@
-# Architecture (v0.2.0)
+# Architecture (v0.2.1)
 
 ## Components
 
@@ -48,8 +48,9 @@ Published ports:
       3. Runs a cosine search over the table and column documents of that version, filtered by `tenant_id`, `database_id` and `schema_version_id`. Each table gets the score of its best-matching table or column document, and the top N (`RETRIEVAL_TOP_TABLES`, default 3) are kept, reason `semantic`.
       4. Runs a cosine search over glossary documents and keeps the top K (`RETRIEVAL_GLOSSARY_TERMS`, default 3).
       5. Adds the tables each retrieved definition declares (`Tables:` line), reason `definition`. A definition is useless to the model without its tables.
-      6. Expands along foreign keys. For each table, a breadth-first search finds the shortest path from the tables already chosen, and intermediate tables are added, reason `relationship`. For example, `{categories, orders}` gains `products` and `order_items`. The total is capped at `RETRIEVAL_MAX_TABLES` (default 8).
-      7. Renders a compact context: the chosen tables with columns, types, keys, allowed values and descriptions; the relationships among them; and the chosen definitions.
+      6. Adds the tables referenced by foreign-key columns among the strongest hits (the top 2N), reason `reference`. "Revenue by category" matches `products.category_id`, and the readable names live in `categories`, which can rank just below the cut-off on its own.
+      7. Expands along foreign keys. For each table, a breadth-first search finds the shortest path from the tables already chosen, and intermediate tables are added, reason `relationship`. For example, `{categories, orders}` gains `products` and `order_items`. The total is capped at `RETRIEVAL_MAX_TABLES` (default 8).
+      8. Renders a compact context: the chosen tables with columns, types, keys, allowed values and descriptions; the relationships among them; and the chosen definitions.
    2. Generates SQL with `prompts/<version>/sql_generation.txt` using structured output `{answerable, sql, reason}`. The v2 prompt tells the model the schema is partial and to refuse if needed tables are missing.
    3. Runs the coarse pre-check, then **read-only execution** as `qp_readonly`:
       - `BEGIN READ ONLY`
@@ -100,7 +101,7 @@ Curated descriptions live in the database as `COMMENT ON` statements, added by a
 | `public.databases` | Analytics databases a tenant may query. No credentials. |
 | `public.queries` | One row per question: SQL, results (≤ 500 rows), chart, timings, tokens, prompt version, **`schema_version_id`** and **`schema_context`** (v0.2) |
 | `rag.schema_versions` | One per indexed snapshot of `(tenant, database)`: version number, fingerprint, status (`active`, `superseded`), embedding model, metadata snapshot (JSON), document count. A partial unique index allows only one active version. |
-| `rag.schema_documents` | Embedded documents: kind (`table`, `column`, `glossary`), names, text, and `embedding vector(1536)`. `tenant_id` and `database_id` are denormalized so every search filters on them explicitly. |
+| `rag.schema_documents` | Embedded documents: kind (`table`, `column`, `glossary`), names, text, and `embedding vector`. The column has no fixed size, so models of any dimension work; each version records its `embedding_dimensions`, and searches are scoped to one version, so sizes never mix. `tenant_id` and `database_id` are denormalized so every search filters on them explicitly. |
 
 Per-database document sets are tens of rows, so search is an exact scan over a btree-filtered set. An HNSW index would only pay off at a much larger scale.
 
@@ -129,6 +130,8 @@ Per-database document sets are tens of rows, so search is an exact scan over a b
 | Foreign-key path expansion | Retrieval finds what the question is *about*; joins need the tables *in between*. Bridge tables are marked so users can tell them apart. |
 | Fingerprinted, versioned index with atomic publish | Sync is cheap when nothing changed, history is kept, and queries record the version they used, which is needed for evaluation and debugging |
 | Lazy build on first query; explicit sync for changes | A fresh deployment works without a manual step; re-indexing after schema changes is a deliberate action |
+| Pluggable embedding provider: `openai` or `local` (fastembed, `BAAI/bge-small-en-v1.5`, 384 dimensions, CPU) | Some chat providers (e.g. Groq) have no embeddings API. A small local model needs no key, keeps schema text and questions inside the container for embedding, and is semantically much better than lexical matching. It is warmed up in a background thread at startup. |
+| Foreign-key reference expansion | Embedding scores for a small schema sit close together, so a fixed top-N can cut off the table that holds the labels. Following a strongly matched FK column to its target doesn't depend on the model and is easy to explain. |
 | Re-index when the embedding model changes | Vectors from different models are not comparable; this also makes switching from the mock to OpenAI safe |
 | Curated descriptions as `COMMENT ON` in a migration | Descriptions are version-controlled, reviewable and live next to the schema they describe. Not LLM-generated, so the model never invents meaning. |
 | Prompt v2 alongside v1 | v2 tells the model the schema is partial. Both versions stay in the repository, and each query records the one it used. |

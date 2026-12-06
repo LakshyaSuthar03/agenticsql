@@ -19,6 +19,7 @@ services:
       OPENAI_BASE_URL: http://mock-llm:8080/v1
       OPENAI_MODEL: mock-model
       # Distinct name: switching back to a real model triggers a re-index automatically.
+      EMBEDDING_PROVIDER: openai
       EMBEDDING_MODEL: mock-lexical-embedding
     depends_on:
       mock-llm:

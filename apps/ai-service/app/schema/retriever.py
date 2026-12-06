@@ -11,8 +11,9 @@ from app.schema.store import SchemaStore, SearchHit
 from app.schema.sync import SchemaSyncService
 
 # semantic: similar to the question; definition: required by a retrieved business
-# definition; relationship: bridge table on the foreign-key path joining the others.
-Reason = Literal["semantic", "definition", "relationship"]
+# definition; reference: target of a strongly matching foreign-key column (holds the
+# labels, e.g. category names); relationship: bridge table joining the others.
+Reason = Literal["semantic", "definition", "reference", "relationship"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,27 @@ def rank_tables(hits: list[SearchHit]) -> list[tuple[str, float]]:
             continue
         best[hit.table_name] = max(best.get(hit.table_name, -1.0), hit.similarity)
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def referenced_tables(top_hits: list[SearchHit], metadata: SchemaMetadata) -> list[str]:
+    """Tables pointed to by foreign-key columns among the strongest hits.
+
+    "Revenue by category" matches products.category_id; the readable category
+    names live in categories, which may rank just below the cut-off on its own.
+    """
+    result: list[str] = []
+    for hit in top_hits:
+        if hit.kind != "column" or not hit.table_name or not hit.column_name:
+            continue
+        table = metadata.table(hit.table_name)
+        column = (
+            next((c for c in table.columns if c.name == hit.column_name), None) if table else None
+        )
+        if column and column.references:
+            ref_table = column.references.split(".", 1)[0]
+            if ref_table not in result:
+                result.append(ref_table)
+    return result
 
 
 def expand_tables(
@@ -176,6 +198,8 @@ class SchemaRetriever:
             (n, "semantic") for n, _ in ranked[: self._top_tables]
         ]
         selected += [(t, "definition") for g in glossary for t in g.tables]
+        strongest = hits[: 2 * self._top_tables]
+        selected += [(t, "reference") for t in referenced_tables(strongest, version.metadata)]
         expanded = expand_tables(selected, version.metadata.foreign_keys, self._max_tables)
 
         names = [name for name, _ in expanded]

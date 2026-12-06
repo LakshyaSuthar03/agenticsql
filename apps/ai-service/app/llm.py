@@ -13,6 +13,18 @@ class LLMError(Exception):
     """The LLM call failed or returned unusable output. Message is safe to log, not to show."""
 
 
+class LLMRateLimitError(LLMError):
+    """The provider rejected the call with HTTP 429 (after the client's own retries)."""
+
+
+def _call_error(what: str, exc: Exception) -> LLMError:
+    import openai
+
+    if isinstance(exc, openai.RateLimitError):
+        return LLMRateLimitError(f"{what} rate limited")
+    return LLMError(f"{what} call failed: {type(exc).__name__}")
+
+
 class LLMClient(Protocol):
     model_name: str
     prompt_version: str
@@ -78,7 +90,7 @@ class OpenAIClient:
         try:
             result = self._sql_chain.invoke(self._messages(system, user))
         except Exception as exc:  # network, auth, rate-limit, timeout
-            raise LLMError(f"sql generation call failed: {type(exc).__name__}") from exc
+            raise _call_error("sql generation", exc) from exc
         if not isinstance(result, dict):
             raise LLMError("unexpected structured output shape")
         usage = _usage(result.get("raw"))
@@ -107,7 +119,7 @@ class OpenAIClient:
         try:
             message = self._chat.invoke(self._messages(system, user))
         except Exception as exc:
-            raise LLMError(f"explanation call failed: {type(exc).__name__}") from exc
+            raise _call_error("explanation", exc) from exc
         if not isinstance(message, AIMessage) or not isinstance(message.content, str):
             raise LLMError("unexpected explanation output")
         return message.content.strip(), _usage(message)

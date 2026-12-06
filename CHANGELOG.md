@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-06
+
+Fixes schema retrieval for chat providers that have no embeddings API (found
+running against Groq), and fixes a retrieval miss found by checking real model
+output.
+
+### Added
+- **`EMBEDDING_PROVIDER=local`:**
+  - Runs `BAAI/bge-small-en-v1.5` (384 dimensions) on CPU inside the AI service via fastembed.
+  - Needs no key; the model is cached in a `models` volume and warmed up in the background at startup.
+  - `openai` remains the default.
+- **Retrieval reason `reference`:** tables referenced by strongly matching foreign-key columns are now included. "Revenue by category" now returns category names instead of `category_id`.
+- **New error code `LLM_RATE_LIMITED`** (HTTP 429 from the LLM provider), with a hint in the UI.
+- **Docs:** README section on using Groq.
+
+### Fixed
+- **Default prompt version:** the `PROMPT_VERSION` default in `.env.example` and Compose was still `v1`; it is now `v2`.
+- **Container cache directory:** the AI container's HuggingFace cache (`HF_HOME`) now points at a writable directory. Model downloads failed with "permission denied" because the service user has no home directory.
+
+### Changed
+- **`rag.schema_documents.embedding`** is now `vector` without a fixed size (migration). Each version records its dimensions and searches are version-scoped.
+
 ## [0.2.0] - 2026-12-06
 
 Schema-aware RAG: the SQL generator now sees only the schema relevant to each

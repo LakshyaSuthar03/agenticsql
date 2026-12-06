@@ -12,6 +12,7 @@ class ErrorCode(StrEnum):
     LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED"
     DATABASE_NOT_CONFIGURED = "DATABASE_NOT_CONFIGURED"
     SQL_GENERATION_FAILED = "SQL_GENERATION_FAILED"
+    LLM_RATE_LIMITED = "LLM_RATE_LIMITED"
     QUESTION_NOT_ANSWERABLE = "QUESTION_NOT_ANSWERABLE"
     UNSAFE_SQL = "UNSAFE_SQL"
     QUERY_EXECUTION_FAILED = "QUERY_EXECUTION_FAILED"
@@ -54,7 +55,7 @@ class TokenUsage(BaseModel):
 
 class RetrievedTableOut(BaseModel):
     name: str
-    reason: Literal["semantic", "definition", "relationship"]
+    reason: Literal["semantic", "definition", "reference", "relationship"]
     score: float | None
 
 

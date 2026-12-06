@@ -13,7 +13,7 @@ const schemaContextSchema = z.object({
   schema_version_id: z.uuid(),
   schema_version: z.number().int().positive(),
   tables: z.array(
-    z.object({ name: z.string(), reason: z.enum(['semantic', 'definition', 'relationship']), score: z.number().nullable() }),
+    z.object({ name: z.string(), reason: z.enum(['semantic', 'definition', 'reference', 'relationship']), score: z.number().nullable() }),
   ),
   glossary_terms: z.array(z.string()),
   relationships: z.array(z.string()),

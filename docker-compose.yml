@@ -57,8 +57,12 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       OPENAI_TEMPERATURE: ${OPENAI_TEMPERATURE:-0}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
-      PROMPT_VERSION: ${PROMPT_VERSION:-v1}
+      # openai | local. "local" runs an open-source model in this container; use it
+      # when the chat provider has no embeddings API (e.g. Groq) or without a key.
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-openai}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_CACHE_DIR: /srv/models
+      PROMPT_VERSION: ${PROMPT_VERSION:-v2}
       QUERY_TIMEOUT_MS: ${QUERY_TIMEOUT_MS:-5000}
       QUERY_MAX_ROWS: ${QUERY_MAX_ROWS:-500}
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -66,6 +70,8 @@ services:
       DATABASE_URLS: '{"demo-db": "postgres://qp_readonly:${READONLY_DB_PASSWORD}@postgres:5432/demo_ecommerce"}'
       # Schema index (pgvector) in the app database; qp_ai can only touch the rag schema.
       RAG_DATABASE_URL: postgres://qp_ai:${AI_DB_PASSWORD}@postgres:5432/querypilot_app
+    volumes:
+      - models:/srv/models
     # No published ports: reachable only from other containers on this network.
     expose:
       - "8000"
@@ -117,3 +123,5 @@ services:
 
 volumes:
   pgdata:
+  # Local embedding model cache (downloaded once).
+  models:

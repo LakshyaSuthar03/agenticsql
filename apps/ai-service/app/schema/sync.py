@@ -10,7 +10,7 @@ import structlog
 
 from app.executor import ReadOnlyExecutor
 from app.schema.documents import build_documents, fingerprint
-from app.schema.embeddings import EMBEDDING_DIMENSIONS, Embedder
+from app.schema.embeddings import Embedder
 from app.schema.extractor import extract_schema
 from app.schema.glossary import load_glossary
 from app.schema.models import SchemaMetadata
@@ -49,7 +49,7 @@ class SchemaSyncService:
     def sync(self, tenant_id: UUID, database_id: str, *, force: bool = False) -> SyncResult:
         started = time.perf_counter()
         metadata = self.extract(database_id)
-        fp = fingerprint(metadata, self._embedder.model_name, EMBEDDING_DIMENSIONS)
+        fp = fingerprint(metadata, self._embedder.model_name, self._embedder.dimensions)
 
         with self._store.connection() as conn, conn.transaction():
             SchemaStore.lock(conn, tenant_id, database_id)
@@ -65,7 +65,7 @@ class SchemaSyncService:
                 database_id=database_id,
                 fingerprint=fp,
                 embedding_model=self._embedder.model_name,
-                dimensions=EMBEDDING_DIMENSIONS,
+                dimensions=self._embedder.dimensions,
                 metadata=metadata,
                 documents=documents,
                 vectors=vectors,

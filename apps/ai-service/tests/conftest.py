@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from app.executor import ExecutionError, ExecutionResult
-from app.llm import LLMError
+from app.llm import LLMError, LLMRateLimitError
 from app.models import ErrorCode, SqlGeneration, TokenUsage
 from app.pipeline import QueryPipeline
 from app.schema.models import ForeignKey, GlossaryTerm
@@ -27,7 +27,9 @@ class FakeLLM:
         *,
         fail_generate: bool = False,
         fail_explain: bool = False,
+        rate_limited: bool = False,
     ) -> None:
+        self.rate_limited = rate_limited
         self.generation = generation or SqlGeneration(
             answerable=True, sql="SELECT 1 AS n", reason=""
         )
@@ -38,6 +40,8 @@ class FakeLLM:
 
     def generate_sql(self, **kwargs: Any) -> tuple[SqlGeneration, TokenUsage]:
         self.generate_calls.append(kwargs)
+        if self.rate_limited:
+            raise LLMRateLimitError("sql generation rate limited")
         if self.fail_generate:
             raise LLMError("boom")
         return self.generation, TokenUsage(input_tokens=100, output_tokens=20, total_tokens=120)
@@ -127,18 +131,19 @@ class HashEmbedder:
 
     model_name = "hash-embedder"
 
-    def __init__(self) -> None:
+    def __init__(self, dimensions: int = 1536) -> None:
+        self.dimensions = dimensions
         self.calls = 0
 
     def _embed(self, text: str) -> list[float]:
-        vector = [0.0] * 1536
+        vector = [0.0] * self.dimensions
         for word in re.findall(r"[a-z]+", text.lower()):
             for suffix, repl in (("ies", "y"), ("es", ""), ("s", "")):
                 if word.endswith(suffix) and len(word) - len(suffix) >= 3:
                     word = word[: -len(suffix)] + repl
                     break
             digest = hashlib.sha256(word.encode()).digest()
-            vector[int.from_bytes(digest[:4], "little") % 1536] += 1.0
+            vector[int.from_bytes(digest[:4], "little") % self.dimensions] += 1.0
         norm = math.sqrt(sum(x * x for x in vector)) or 1.0
         return [x / norm for x in vector]
 

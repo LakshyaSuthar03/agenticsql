@@ -190,3 +190,30 @@ def test_model_change_triggers_reindex(env: Env) -> None:
     second = env.sync.ensure_active(env.tenant_id, env.database_id)
     assert second.version == first.version + 1
     assert second.embedding_model == "hash-embedder-v2"
+
+
+def test_switching_to_a_smaller_model_reindexes_and_searches(env: Env) -> None:
+    first = env.sync.ensure_active(env.tenant_id, env.database_id)
+    small = HashEmbedder(dimensions=384)
+    small.model_name = "hash-384"  # type: ignore[misc]
+    sync = SchemaSyncService(
+        executor=env.executor, store=env.store, embedder=small, knowledge_dir=Path("/nonexistent")
+    )
+    second = sync.ensure_active(env.tenant_id, env.database_id)
+    assert second.version == first.version + 1
+    with env.store.connection() as conn:
+        dims = conn.execute(
+            "SELECT DISTINCT vector_dims(embedding) FROM rag.schema_documents "
+            "WHERE schema_version_id = %s",
+            [second.id],
+        ).fetchall()
+    assert dims == [(384,)]
+    hits = env.store.search(
+        tenant_id=env.tenant_id,
+        database_id=env.database_id,
+        version_id=second.id,
+        vector=small.embed_query("payment method"),
+        kinds=("table", "column"),
+        limit=3,
+    )
+    assert hits and hits[0].table_name == "payments"

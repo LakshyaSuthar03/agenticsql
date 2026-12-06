@@ -5,7 +5,7 @@ import structlog
 
 from app.charts import suggest_chart
 from app.executor import ExecutionError, ReadOnlyExecutor, to_json_rows
-from app.llm import LLMClient, LLMError
+from app.llm import LLMClient, LLMError, LLMRateLimitError
 from app.models import (
     ErrorCode,
     QueryError,
@@ -106,6 +106,12 @@ class QueryPipeline:
                 schema=schema.schema_text,
                 glossary=schema.glossary_text,
                 max_rows=self._max_rows,
+            )
+        except LLMRateLimitError as exc:
+            log.warning("llm.rate_limited", error=str(exc))
+            return failed(
+                ErrorCode.LLM_RATE_LIMITED,
+                "The LLM provider is rate-limiting requests. Wait a minute and try again.",
             )
         except LLMError as exc:
             log.error("llm.generate_failed", error=str(exc))

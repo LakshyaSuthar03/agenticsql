@@ -1,4 +1,4 @@
-# API (v0.2.0)
+# API (v0.2.1)
 
 The base path is `/api/v1`. In Docker the web container proxies it, so the browser calls `http://localhost:8080/api/v1/...` on the same origin. The API is also published directly on `127.0.0.1:4000`.
 
@@ -225,6 +225,7 @@ Returns your queries, newest first:
 |---|---|
 | `semantic` | matched the question; `score` is the cosine similarity of its best table or column document |
 | `definition` | required by a retrieved business definition |
+| `reference` | referenced by a strongly matching foreign-key column; holds the labels (e.g. category names) |
 | `relationship` | a bridge table on the foreign-key path joining the others |
 
 **Status** is one of `running`, `completed` or `failed`.
@@ -236,6 +237,7 @@ Returns your queries, newest first:
 | `SCHEMA_RETRIEVAL_FAILED` | The schema index could not be built or searched (embedding call, index store or metadata extraction) |
 | `QUESTION_NOT_ANSWERABLE` | The model says the schema cannot answer the question. `message` is the model's short reason. |
 | `SQL_GENERATION_FAILED` | The LLM call failed or returned unusable output |
+| `LLM_RATE_LIMITED` | The LLM provider returned HTTP 429 after retries; retry after a short wait |
 | `UNSAFE_SQL` | The generated SQL failed the pre-execution check, so it was never executed |
 | `QUERY_EXECUTION_FAILED` | Postgres rejected the SQL. The message is generic; details are only in server logs. |
 | `QUERY_TIMEOUT` | Exceeded `QUERY_TIMEOUT_MS` (default 5000 ms) |

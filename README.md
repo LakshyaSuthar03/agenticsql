@@ -2,7 +2,7 @@
 
 **AI-powered text-to-SQL analytics agent.** Ask a question about a PostgreSQL database in plain English. QueryPilot finds the relevant part of the schema, generates SQL with an LLM, and runs it with a read-only database role. It then shows the results as a table and a chart, with a short explanation.
 
-> Current release: **v0.2.0 — Schema-aware RAG.** See [CHANGELOG.md](CHANGELOG.md). SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
+> Current release: **v0.2.1 — Schema-aware RAG** (with local embeddings for providers such as Groq). See [CHANGELOG.md](CHANGELOG.md). SQLGlot validation (v0.3), LangGraph (v0.4) and human approval (v0.5) are planned. None of them is implemented yet.
 
 ```
 React (Vite, Tailwind, Recharts) ──▶ Node/Express API ──▶ FastAPI AI service ──▶ OpenAI
@@ -65,6 +65,21 @@ The API and AI service start once that job succeeds.
 2. Run `docker compose up -d --build --wait`.
 
 Provisioning creates the new `qp_ai` role and the extension on your existing volume, and the migrations add the `rag` schema. No data is lost. The schema index is built on the first question or the first sync.
+
+### Using Groq (or another OpenAI-compatible chat provider)
+
+Groq serves chat models but **no embeddings**. Use it for SQL generation and let QueryPilot embed the schema locally. Set these in `.env`:
+
+```
+OPENAI_API_KEY=gsk_...                        # your Groq key
+OPENAI_BASE_URL=https://api.groq.com/openai/v1
+OPENAI_MODEL=openai/gpt-oss-120b              # any Groq chat model with JSON-schema output
+EMBEDDING_PROVIDER=local                      # BAAI/bge-small-en-v1.5 on CPU, in the AI container
+```
+
+On first start the AI service downloads the embedding model, about 67 MB, into the `models` volume. The schema then re-indexes automatically on the first question.
+
+Free-tier plans allow only a few requests per minute, and every question makes two LLM calls. When the limit is hit, questions fail with `LLM_RATE_LIMITED`; wait a minute and retry.
 
 ### No OpenAI key? Use the mock LLM
 
@@ -156,6 +171,7 @@ scripts/           End-to-end smoke test and the OpenAI-compatible mock
 - **Every query fails with `LLM_NOT_CONFIGURED`.** Set `OPENAI_API_KEY` in `.env`, then run `docker compose up -d ai-service`.
 - **The model rejects `temperature`.** Some reasoning models only accept the default; set `OPENAI_TEMPERATURE=1`.
 - **You changed a DB password in `.env`.** Run `docker compose up -d --build --wait`. Provisioning re-applies role passwords on every start.
-- **Queries fail with `SCHEMA_RETRIEVAL_FAILED`.** The embedding call or the index store failed; check the `ai-service` logs. Building the index needs the same `OPENAI_API_KEY` as SQL generation.
+- **Queries fail with `SCHEMA_RETRIEVAL_FAILED`.** The embedding call or the index store failed; check the `ai-service` logs. If your chat provider has no embeddings API (Groq, for example), set `EMBEDDING_PROVIDER=local`.
+- **Queries fail with `LLM_RATE_LIMITED`.** Your LLM plan's per-minute limit was reached. Wait a minute and retry.
 - **Retrieval missed a table after a schema change.** The index updates only on sync. Open **Schema** and click **Sync**, or call `POST /api/v1/schema/sync`.
 - **Port already in use.** Change `WEB_HOST_PORT`, `API_HOST_PORT` or `POSTGRES_HOST_PORT` in `.env`.
